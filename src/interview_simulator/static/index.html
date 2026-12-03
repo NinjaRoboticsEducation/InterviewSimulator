@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="interview-token" content="__REQUEST_TOKEN__">
+<title>InterviewSimulator — your interview desk</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/i18n.js" defer></script>
+<script src="/static/app.js" defer></script>
+<script src="/static/setup.js" defer></script>
+</head>
+<body>
+<a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+<header class="app-header">
+  <a id="home-link" class="wordmark" href="/">
+    <img src="/static/logo.png" alt="" width="48" height="48" class="brand-logo">
+    <span>InterviewSimulator</span>
+  </a>
+  <div class="privacy-pill">
+    <span id="connection-summary">Private practice · local speech</span>
+  </div>
+</header>
+<div class="workspace">
+  <nav class="workflow" aria-label="Practice steps">
+    <button type="button" data-screen="connection-screen" aria-current="step">1. Get started</button>
+    <button type="button" data-screen="models-screen">2. Select Model</button>
+    <button type="button" data-screen="job-screen">3. Select Job Interview</button>
+    <button type="button" data-screen="interview-screen">4. Start Interview</button>
+    <button type="button" id="review-nav">5. Review your answers</button>
+    <button type="button" data-screen="report-screen">6. Interview report</button>
+  </nav>
+  <div class="content-pane">
+  <main id="main-content">
+    <section class="screen" id="connection-screen">
+      <header class="screen-header">
+        <h1 id="title" tabindex="-1">Your interview desk</h1>
+        <p id="intro" class="screen-subtitle">Prepare for a real opportunity, one answer at a time.</p>
+      </header>
+      <div class="card card-accent">
+        <div class="field-group">
+          <label for="ui-locale">Interface language</label>
+          <select id="ui-locale">
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="zh-Hant">繁體中文</option>
+          </select>
+        </div>
+        <p>Practise ten questions for a real job opportunity, by speaking or typing. Review your answers and receive scores, practical feedback, and examples grounded in your confirmed experience.</p>
+        <p class="privacy-note">Prepare your reviewed PersonalWiki and InterviewWiki job package first. Audio stays on this device; cloud AI receives selected text only with your consent.</p>
+      </div>
+      <div class="actions actions-bar actions-end">
+        <button type="button" id="connection-next" data-screen="models-screen">Continue to Select Model</button>
+      </div>
+    </section>
+
+    <section class="screen" id="models-screen" hidden>
+      <header class="screen-header">
+        <h1 tabindex="-1">Choose your text models</h1>
+        <p class="screen-subtitle">Use one model for all text tasks, or choose a model for each task. Audio processing always stays local.</p>
+      </header>
+
+      <div class="card card-accent">
+        <p class="card-lead">Choose where your text is processed. Recordings and speech stay on this device.</p>
+        <div class="field-group">
+          <label for="provider">Text model provider</label>
+          <select id="provider">
+            <option value="local">Local model (default)</option>
+            <option value="google">Google</option>
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="ollama">Ollama</option>
+          </select>
+        </div>
+
+        <div id="local-help" class="setup-box">
+          <p class="setup-heading">Start your Qwen llama.cpp server for local evaluation. Use 9B Q4_K_M for quality, or 4B Q4_K_M for a shorter report wait.</p>
+          <p>Save these settings in the .env file in this installation:</p>
+          <pre class="code-env" role="region" aria-label=".env" tabindex="0"><code>INTERVIEW_SIMULATOR_GGUF=models/primary/Qwen3.5-9B-Q4_K_M.gguf
+INTERVIEW_SIMULATOR_WHISPER_MODEL=models/whisper/ggml-small.bin
+INTERVIEW_SIMULATOR_TTS_BACKEND=auto</code></pre>
+          <p>Then open a terminal in this project folder and run:</p>
+          <pre class="code-terminal" role="region" aria-label="uv run interview-simulator local-server" tabindex="0"><code>uv run interview-simulator local-server</code></pre>
+          <p class="muted">The server can start without a local model. Choose a cloud provider to use cloud text instead.</p>
+        </div>
+
+        <div id="ollama-setup" class="setup-box" hidden>
+          <div class="field-grid-2">
+            <div class="field-group">
+              <label for="ollama-connection">Saved Ollama connection</label>
+              <select id="ollama-connection"></select>
+            </div>
+            <div class="field-group">
+              <label for="ollama-mode">Connection mode</label>
+              <select id="ollama-mode">
+                <option value="local">Own computer</option>
+                <option value="cloud">Official cloud</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-grid-2">
+            <div class="field-group">
+              <label for="ollama-endpoint">Ollama address</label>
+              <input id="ollama-endpoint" type="url" inputmode="url" autocorrect="off" autocapitalize="none" spellcheck="false" value="http://127.0.0.1:11434">
+            </div>
+            <div class="field-group">
+              <label for="ollama-context">Local context tokens</label>
+              <input id="ollama-context" type="number" min="4096" max="16384" value="4096">
+            </div>
+          </div>
+          <p>For cloud models through your local Ollama server, run ollama signin first. A key entered here does not sign in the daemon. Direct official cloud uses your API key.</p>
+          <p class="muted">Local keys are optional. Official cloud requires a key. A local daemon can also send text to a cloud model; review model locality before starting.</p>
+        </div>
+
+        <div id="cloud-key" class="setup-box" hidden>
+          <div class="field-group">
+            <label for="api-key">Provider API key</label>
+            <input id="api-key" type="password" autocomplete="off" spellcheck="false" aria-describedby="key-note">
+          </div>
+          <p id="key-note" class="muted">The key is sent to your local server once. It is never saved in browser storage or included in reports.</p>
+          <label class="check"><input id="remember-key" type="checkbox">Remember on this device using the OS credential vault</label>
+          <div class="actions">
+            <button type="button" id="connect">Check key and load models</button>
+            <button type="button" id="reconnect-saved" class="secondary">Reconnect saved key</button>
+            <button type="button" id="disconnect" class="secondary">Disconnect</button>
+            <button type="button" id="forget-key" class="secondary">Forget saved key</button>
+          </div>
+        </div>
+
+        <div class="card-footer-status">
+          <p id="provider-status" class="status-banner" role="status" aria-live="polite"></p>
+          <p id="provider-guide" class="muted" role="status"></p>
+        </div>
+      </div>
+
+      <div class="card card-docked">
+        <div class="card-body">
+          <div class="field-group">
+            <label for="main-model">Text model</label>
+            <select id="main-model"></select>
+          </div>
+          <div class="actions">
+            <button type="button" id="refresh-models" class="secondary">Refresh models</button>
+            <button type="button" id="probe-main" class="secondary">Test model (may incur charges)</button>
+            <button type="button" id="stop-model-test" class="secondary" hidden>Stop model test</button>
+          </div>
+        </div>
+        <div class="card-footer">
+          <p id="model-note" class="muted"></p>
+          <p id="settings-status" class="status-banner" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <details id="advanced-models" class="card card-details">
+        <summary>Advanced model settings</summary>
+        <div class="details-body">
+          <div id="task-models"></div>
+          <div class="checkbox-stack">
+            <label class="check"><input id="generate-questions" type="checkbox">Prepare new question variants before the interview</label>
+            <label class="check"><input id="generate-summary" type="checkbox">Add an overall practice summary</label>
+          </div>
+          <div class="budget-group">
+            <label for="call-budget">Maximum ADK task attempts per run, including repairs (transport retries may add requests)</label>
+            <input id="call-budget" type="number" value="48" min="1" max="60">
+            <p id="budget-note" class="muted"></p>
+          </div>
+        </div>
+      </details>
+
+      <p class="muted model-disclaimer">API charges depend on your provider and model. A timeout may still be billed. Unknown models require a successful synthetic schema check.</p>
+
+      <div class="actions actions-bar">
+        <button type="button" data-screen="connection-screen" class="secondary">Back</button>
+        <button type="button" id="save-models">Save models and choose a job</button>
+      </div>
+    </section>
+
+    <section class="screen" id="job-screen" hidden>
+      <header class="screen-header">
+        <h1 tabindex="-1">Choose the opportunity you want to practise</h1>
+        <p class="screen-subtitle">The job package and reviewed PersonalWiki must be prepared first. Each practice run has its own report.</p>
+      </header>
+
+      <div class="card">
+        <div class="field-group">
+          <label for="job">Prepared job opportunity</label>
+          <select id="job"></select>
+          <p id="history" class="muted"></p>
+        </div>
+        <div class="field-grid-2">
+          <div class="field-group">
+            <label for="locale">Interview language</label>
+            <select id="locale">
+              <option value="en">English</option>
+              <option value="ja">日本語</option>
+              <option value="zh-Hant">繁體中文 / Mandarin</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="flow">Question flow</label>
+            <select id="flow">
+              <option value="fixed">Fixed practice</option>
+              <option value="adaptive">Adaptive question order</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="card card-accent readiness">
+        <h2>Before you begin</h2>
+        <p>Ten scored questions, with an opening greeting and a closing. You can correct answers before scoring starts.</p>
+        <p id="voice-status" class="status-inline" role="status"></p>
+        <p id="data-disclosure" class="privacy-note">Selected model settings will be shown here.</p>
+        <label class="check" id="consent-wrap" hidden><input id="cloud-consent" type="checkbox">I agree to send selected job/profile facts and confirmed answer text to the displayed providers. Audio stays local.</label>
+      </div>
+
+      <div class="actions actions-bar">
+        <button type="button" data-screen="models-screen" class="secondary">Back</button>
+        <div class="actions-group">
+          <button type="button" id="resume-job" class="secondary" hidden>Resume saved practice</button>
+          <button type="button" id="start">Start practice</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="screen" id="interview-screen" hidden>
+      <div class="interview-meta">
+        <div class="interview-heading">
+          <div class="interview-heading-main">
+            <span id="progress" class="progress-title">Question 1 of 10</span>
+            <span id="run-label" class="run-opportunity"></span>
+          </div>
+          <div class="interview-heading-meta">
+            <span id="save-state" class="save-badge" aria-live="polite"></span>
+            <button type="button" id="ceremony" class="secondary button-compact" hidden>Play greeting</button>
+          </div>
+        </div>
+        <progress id="interview-progress" max="10" value="0" aria-label="Confirmed answers"></progress>
+      </div>
+
+      <div class="card card-accent question-card">
+        <h1 id="question" tabindex="-1"></h1>
+        <div class="question-actions">
+          <button type="button" id="play" class="secondary" hidden>Play question</button>
+        </div>
+      </div>
+
+      <div class="card composer-card">
+        <div class="composer-toolbar">
+          <div class="voice-controls">
+            <button type="button" id="record" class="secondary" hidden>Record answer</button>
+            <button type="button" id="extend-record" class="secondary" hidden>Extend recording</button>
+            <button type="button" id="stop" class="secondary" hidden>Stop recording</button>
+          </div>
+          <div class="voice-meta">
+            <span id="recording-clock" class="recording-clock" role="timer" aria-live="off" hidden></span>
+            <span class="audio-privacy-hint">Audio stays on this device</span>
+          </div>
+        </div>
+        <p id="recording-warning" class="recording-warning" role="status"></p>
+        <div class="composer-body">
+          <label for="answer" id="answer-label" class="composer-label">Your answer</label>
+          <textarea id="answer" placeholder="Type, or record and review the transcript" hidden></textarea>
+        </div>
+        <div class="composer-footer">
+          <span id="answer-count" class="composer-count"></span>
+          <p class="composer-hint">Each answer is limited to 6,000 characters. Each recording lasts up to three minutes; use Extend recording to add more.</p>
+        </div>
+      </div>
+
+      <div class="actions actions-bar interview-nav-bar">
+        <div class="actions-group">
+          <button type="button" id="previous" class="secondary">Previous question</button>
+          <button type="button" id="skip" class="secondary" hidden>Skip question</button>
+          <button type="button" id="continue-forward" class="secondary" hidden>Return to current question</button>
+          <button type="button" id="review-answers" class="secondary">Review answers</button>
+        </div>
+        <div class="actions-group">
+          <button type="button" id="submit" hidden>Confirm answer</button>
+          <button type="button" id="evaluate" hidden>Generate report</button>
+        </div>
+      </div>
+
+      <div id="answer-review" class="card answer-review-card" hidden>
+        <h2 id="review-title" tabindex="-1">Review before scoring</h2>
+        <p id="review-note" class="muted">Correct any earlier answer. Existing later questions stay in the same order. Generating a report locks the final answers.</p>
+        <div id="review-list"></div>
+      </div>
+
+      <div class="actions prep-recovery-bar">
+        <button type="button" id="retry-preparation" class="secondary" hidden>Retry preparation</button>
+        <button type="button" id="baseline-preparation" class="secondary" hidden>Use native fixed questions</button>
+      </div>
+
+      <div class="actions session-utility-bar">
+        <button type="button" id="resume-run" class="secondary" hidden>Resume practice</button>
+        <button type="button" id="pause-run" class="secondary">Pause interview</button>
+        <button type="button" id="cancel-run" class="secondary">Cancel interview</button>
+        <button type="button" id="restart-run" class="secondary">Restart interview</button>
+      </div>
+    </section>
+
+    <section class="screen" id="report-screen" hidden>
+      <header class="screen-header report-header">
+        <div class="report-title-row">
+          <h1 tabindex="-1">Interview report</h1>
+          <p id="report-progress" class="status-pill">Review the answers, then generate your report.</p>
+        </div>
+        <h2 class="visually-hidden">Selected interview report</h2>
+      </header>
+
+      <div class="actions actions-bar report-toolbar">
+        <div class="actions-group">
+          <button type="button" id="stop-report" class="secondary" hidden>Stop report work</button>
+          <button type="button" id="retry-report" class="secondary">Resume unfinished report</button>
+          <button type="button" id="download-md" class="secondary">Download Markdown</button>
+          <button type="button" id="download-html" class="secondary">Download HTML</button>
+          <button type="button" id="print-report" class="secondary">Print report</button>
+        </div>
+        <button type="button" id="practice-again">Practice again</button>
+      </div>
+
+      <div id="report" aria-live="polite"></div>
+
+      <section class="card report-history">
+        <h2>Saved interviews</h2>
+        <div id="saved-runs"></div>
+      </section>
+    </section>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+  </main>
+  <footer>Practise honestly. Use confirmed career facts. Your score describes this practice session.</footer>
+  </div>
+</div>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <h1 id="confirm-title" class="dialog-title">Confirm action</h1>
+  <p id="confirm-message"></p>
+  <form method="dialog" class="actions dialog-actions">
+    <button id="confirm-cancel" value="cancel" class="secondary" autofocus>Back</button>
+    <button id="confirm-proceed" value="confirm">Continue</button>
+  </form>
+</dialog>
+</body>
+</html>
