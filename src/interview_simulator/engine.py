@@ -34,6 +34,72 @@ def _apply_retry_at(failure: dict[str, Any], exc: BaseException) -> None:
             failure["retry_at"] = time.time() + exc.retry_after
 
 
+def write_evidence_followups(
+    sim_dir: Path,
+    run_id: str,
+    opportunity: str,
+    unverified_items: list[str] | None = None,
+    confirmation_claims: list[dict[str, Any]] | None = None,
+) -> Path:
+    """Write a non-mutating follow-up checklist strictly inside Simulations/<run-id>/."""
+    reject_links(sim_dir)
+    target = sim_dir / "evidence-followups.md"
+    reject_links(target)
+    unverified = [item.strip() for item in (unverified_items or []) if isinstance(item, str) and item.strip()]
+    claims = [claim for claim in (confirmation_claims or []) if isinstance(claim, dict)]
+    lines = [
+        f"# Evidence Follow-Up Checklist (`{run_id}`)",
+        "",
+        f"- **Opportunity:** `{opportunity}`",
+        (
+            "- **Authority boundary:** `PersonalWiki` remains the sole canonical source of confirmed candidate facts. "
+            "This simulator never modifies `PersonalWiki/` or `InterviewWiki/Output/.../Evidence/`."
+        ),
+        "",
+    ]
+    if unverified:
+        lines.append("## Unverified Experiences Surfaced During Coaching")
+        lines.append("")
+        for item in unverified:
+            lines.append(f"- [ ] {item}")
+        lines.append("")
+    if claims:
+        lines.append("## Claim-Ledger Items Requiring Candidate Confirmation")
+        lines.append("")
+        for claim in claims:
+            cid = claim.get("claim_id", "claim")
+            bid = claim.get("block_id", "")
+            artifact = claim.get("artifact", "")
+            text = str(claim.get("text", "")).strip()
+            meta = ", ".join(part for part in (cid, bid, artifact) if part)
+            lines.append(f"- [ ] `{meta}`: {text}")
+        lines.append("")
+    if not unverified and not claims:
+        lines.append("No unverified experiences or confirmation-required claims were recorded for this run.")
+        lines.append("")
+    lines.extend(
+        [
+            "## How to Record Verified Updates (Single-Authority Workflow)",
+            "",
+            "1. Add or update the verified career fact in `InterviewWiki/PersonalWiki/` via `llmwiki` and validate:",
+            "   ```bash",
+            "   cd InterviewWiki/PersonalWiki && uv run --no-sync --offline llmwiki lint --strict",
+            "   ```",
+            "2. Re-compile the derived candidate fact index in `InterviewWiki/`:",
+            "   ```bash",
+            "   interviewwiki candidate migrate",
+            "   ```",
+            "3. Refresh the opportunity preparation package:",
+            "   ```bash",
+            f"   interviewwiki task prepare {opportunity}",
+            "   ```",
+            "",
+        ]
+    )
+    _atomic_text(target, "\n".join(lines))
+    return target
+
+
 def _atomic_text(path: Path, text: str) -> None:
     private_directory(path.parent)
     reject_links(path)
@@ -268,6 +334,8 @@ class InterviewEngine:
             if pending and next_ordinal <= 10 and run["status"] == "active"
             else None
         )
+        if question is not None and run["mode"] == "exam":
+            question = {k: v for k, v in question.items() if k not in {"reference_answer", "star"}}
         return {
             "run_id": run_id,
             "opportunity": run["opportunity"],
@@ -320,8 +388,14 @@ class InterviewEngine:
     def review(self, run_id: str) -> dict[str, Any]:
         """Read-only history; never acknowledges an ADK event or selects a question."""
         run = self.store.get_run(run_id)
+        questions = run["questions"]
+        if run["mode"] == "exam" and run["report_state"] == "idle":
+            questions = [
+                {k: v for k, v in q.items() if k not in {"reference_answer", "star"}} for q in questions
+            ]
         return {
-            key: run[key] for key in ("run_id", "revision", "status", "report_state", "questions", "answers")
+            **{key: run[key] for key in ("run_id", "revision", "status", "report_state", "answers")},
+            "questions": questions,
         }
 
     async def edit(

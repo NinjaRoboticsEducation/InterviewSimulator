@@ -83,6 +83,8 @@ class Question:
     source_ids: tuple[str, ...] = ()
     original_text: str | None = None
     localization_version: str | None = None
+    reference_answer: str | None = None
+    star: dict[str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -149,20 +151,35 @@ def make_fixed_questions(snapshot: dict[str, Any], locale: str) -> list[Question
     source_ids = {str(item["source_id"]) for item in research if item.get("source_id")}
     if not fact_ids or not req_ids:
         raise ValueError("Confirmed facts and role requirements are needed")
-    chosen = min(requirements, key=lambda r: ranks.get(str(r.get("priority")), 4))
+    status_ranks = {"gap": 0, "unknown": 1, "partial": 2, "match": 3}
+    req_status = {
+        str(item.get("requirement_id")): status_ranks.get(str(item.get("status")), 4)
+        for item in matched
+        if item.get("requirement_id")
+    }
+    ranked_reqs = sorted(
+        requirements,
+        key=lambda r: (
+            ranks.get(str(r.get("priority")), 4),
+            req_status.get(str(r.get("requirement_id")), 4),
+            priority.get(str(r.get("requirement_id")), (4, len(requirements)))[1],
+        ),
+    )
+    role_company_slots = {6: 0, 7: 1, 8: 2, 9: 3}
     result = []
     for index, template in enumerate(PROMPTS[locale]):
         category = CATEGORIES[index // 2]
+        slot_req = ranked_reqs[role_company_slots.get(index, 0) % len(ranked_reqs)]
         text = template.format(
             role=snapshot["role"],
             company=snapshot["company"],
-            requirement=_clean_clause(chosen["statement"]),
+            requirement=_clean_clause(slot_req["statement"]),
         )
         fact_position = index if category == "personal" else index - 4
         bound_facts = (
             (fact_ids[fact_position % len(fact_ids)],) if category in {"personal", "portfolio"} else ()
         )
-        bound_reqs = (str(chosen["requirement_id"]),) if category in {"role", "company"} else ()
+        bound_reqs = (str(slot_req["requirement_id"]),) if category in {"role", "company"} else ()
         bound_sources: tuple[str, ...] = ()
         if index in {1, 4, 5}:
             fact_id = fact_ids[fact_position % len(fact_ids)]
@@ -188,45 +205,64 @@ def make_fixed_questions(snapshot: dict[str, Any], locale: str) -> list[Question
                 source_ids=bound_sources,
             )
         )
-    if locale == "en":
-        category_map = {
-            "introduction": "personal",
-            "behavioral": "professionalism",
-            "leadership": "professionalism",
-            "portfolio": "portfolio",
-            "technical": "role",
-            "role-specific": "role",
-            "motivation": "company",
-            "candidate-question": "company",
-        }
-        used_slots: set[int] = set()
-        for prepared in snapshot["inputs"].get("answer_plans", {}).get("questions", []):
-            mapped_category = category_map.get(prepared.get("category"))
-            if not mapped_category:
-                continue
-            fact_refs = tuple(prepared.get("fact_ids", []))
-            req_refs = tuple(prepared.get("requirement_ids", []))
-            wording = str(prepared.get("question", "")).strip()
-            if not wording or not set(fact_refs) <= set(fact_ids) or not set(req_refs) <= set(req_ids):
-                continue
-            slot = next(
-                (i for i, q in enumerate(result) if q.category == mapped_category and i not in used_slots),
-                None,
-            )
-            if slot is None:
-                continue
-            if any(wording == q.text for i, q in enumerate(result) if i != slot):
-                continue
-            result[slot] = Question(
-                result[slot].question_id,
-                mapped_category,
-                wording,
-                locale,
-                fact_refs,
-                req_refs,
-                str(prepared.get("question_id")),
-            )
-            used_slots.add(slot)
+    category_map = {
+        "introduction": "personal",
+        "behavioral": "professionalism",
+        "leadership": "professionalism",
+        "portfolio": "portfolio",
+        "technical": "role",
+        "role-specific": "role",
+        "motivation": "company",
+        "candidate-question": "company",
+    }
+    used_slots: set[int] = set()
+    prepared_items = snapshot["inputs"].get("answer_plans", {}).get("questions", [])
+    for prepared in prepared_items:
+        prep_locale = prepared.get("locale") or "en"
+        if prep_locale != locale:
+            continue
+        mapped_category = category_map.get(prepared.get("category"))
+        if not mapped_category:
+            continue
+        fact_refs = tuple(prepared.get("fact_ids", []))
+        req_refs = tuple(prepared.get("requirement_ids", []))
+        wording = str(prepared.get("question", "")).strip()
+        if not wording or not set(fact_refs) <= set(fact_ids) or not set(req_refs) <= set(req_ids):
+            continue
+        slot = next(
+            (i for i, q in enumerate(result) if q.category == mapped_category and i not in used_slots),
+            None,
+        )
+        if slot is None:
+            continue
+        if any(wording == q.text for i, q in enumerate(result) if i != slot):
+            continue
+        raw_ref = prepared.get("reference_answer")
+        reference_answer = raw_ref.strip() if isinstance(raw_ref, str) and raw_ref.strip() else None
+        raw_star = prepared.get("star")
+        star = (
+            {
+                k: str(raw_star[k]).strip()
+                for k in ("situation", "task", "action", "result")
+                if isinstance(raw_star.get(k), str) and raw_star[k].strip()
+            }
+            if isinstance(raw_star, dict)
+            else None
+        )
+        if star == {}:
+            star = None
+        result[slot] = Question(
+            result[slot].question_id,
+            mapped_category,
+            wording,
+            locale,
+            fact_refs,
+            req_refs,
+            str(prepared.get("question_id")),
+            reference_answer=reference_answer,
+            star=star,
+        )
+        used_slots.add(slot)
     validate_questions(result, set(fact_ids), set(req_ids), source_ids)
     return result
 
@@ -289,6 +325,8 @@ def compose_variants(questions: list[Question], choices: Any, facts: dict[str, s
                 q.requirement_ids,
                 q.source_question_id,
                 q.source_ids,
+                reference_answer=q.reference_answer,
+                star=q.star,
             )
         )
     validate_questions(

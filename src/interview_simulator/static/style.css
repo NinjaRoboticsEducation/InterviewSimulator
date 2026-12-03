@@ -795,6 +795,82 @@
     display: none;
   }
 
+  /* Role Strategy & Readiness Brief (Step 3) */
+  .role-brief-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+  }
+
+  .brief-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .brief-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+    padding: 0.25rem 0.75rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .brief-pill[data-kind="match"] {
+    background: var(--charcoal);
+    border-color: var(--charcoal);
+    color: var(--paper);
+  }
+
+  .brief-pill[data-kind="gap"] {
+    color: var(--error);
+    background: color-mix(in srgb, var(--error) 6%, var(--paper));
+    border-color: color-mix(in srgb, var(--error) 35%, var(--line));
+  }
+
+  .brief-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+
+  @container (inline-size >= 38rem) {
+    .brief-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .brief-section {
+    background: var(--canvas);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    padding: 0.875rem 1rem;
+    display: grid;
+    gap: 0.5rem;
+    align-content: start;
+  }
+
+  .brief-section h3 {
+    font-size: 0.9375rem;
+  }
+
+  .brief-section ul {
+    margin: 0;
+    padding-inline-start: 1.125rem;
+    display: grid;
+    gap: 0.375rem;
+    font-size: 0.875rem;
+    color: var(--ink);
+  }
+
   /* Interview screen */
   .interview-meta {
     display: grid;
@@ -1558,7 +1634,8 @@
     dialog:modal,
     .privacy-pill,
     .save-badge,
-    .status-pill {
+    .status-pill,
+    .brief-pill {
       border: 1px solid CanvasText;
     }
 

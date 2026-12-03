@@ -1,5 +1,6 @@
 let run=null, recorder=null, chunks=[], stream=null, submitting=false, pendingSubmission=null, answerMode='text', rawTranscript=null;
-let reviewCursor=null; const drafts=new Map(), opportunityLabels=new Map();
+let reviewCursor=null; const drafts=new Map(), opportunityLabels=new Map(), readyOpportunities=new Set();
+let currentBrief=null, briefRequestSeq=0;
 const el=id=>document.getElementById(id), w=(key,args={})=>window.workspaceText?.(key,args)||key;
 const setStatusState=(node,state)=>{if(!node?.setAttribute)return;if(state)node.setAttribute('data-state',state);else node.removeAttribute('data-state');};
 const msg=(s,isError=false)=>{const statusEl=el('status');statusEl.textContent=s;setStatusState(statusEl,isError?'error':null);};
@@ -59,6 +60,7 @@ function controls(){
   el('start').disabled=busy||active;
   el('job').disabled=busy||active;
   el('locale').disabled=busy||active;el('flow').disabled=busy||active;
+  if(el('practice-mode'))el('practice-mode').disabled=busy||active;
   el('evaluate').disabled=busy||run?.status!=='answered';
   for(const id of ['retry-report'])if(el(id))el(id).hidden=!run||run.status!=='answered'||run.report_state==='complete';
   for(const id of ['download-md','download-html','print-report'])if(el(id))el(id).disabled=busy||run?.status!=='answered';
@@ -71,16 +73,78 @@ function controls(){
   if(el('answer-count'))el('answer-count').textContent=w('{n} / 6,000 characters',{n:answerLength()});
   if(answerLength()>6000&&!pendingSubmission)el('submit').disabled=true;
 }
+function briefItemText(item){
+  if(typeof item==='string')return item.trim();
+  if(item&&typeof item==='object')return String(item.concern||item.text||item.summary||item.statement||item.title||item.description||'').trim();
+  return '';
+}
+function renderRoleBrief(brief){
+  const card=el('role-brief');
+  if(!card)return;
+  if(!brief||typeof brief!=='object'){card.hidden=true;return;}
+  const pillsEl=el('role-brief-pills'),claimsEl=el('role-brief-claims'),concernsEl=el('role-brief-concerns'),concernsWrap=el('role-brief-concerns-wrap'),swotEl=el('role-brief-swot'),swotWrap=el('role-brief-swot-wrap');
+  const summary=brief.requirements_summary||{};
+  if(pillsEl){
+    pillsEl.replaceChildren();
+    for(const [kind,labelKey] of [['match','Match: {n}'],['partial','Partial: {n}'],['gap','Gap: {n}'],['unknown','Unknown: {n}']]){
+      const pill=document.createElement('span');pill.className='brief-pill';pill.setAttribute?.('data-kind',kind);
+      pill.textContent=w(labelKey,{n:Number(summary[kind]||0)});pillsEl.append(pill);
+    }
+  }
+  const claimsCount=Array.isArray(brief.confirmation_required_claims)?brief.confirmation_required_claims.length:Number(brief.confirmation_required_claims||0);
+  if(claimsEl){
+    claimsEl.textContent=claimsCount>0?w('{n} claims need confirmation',{n:claimsCount}):'';
+    claimsEl.hidden=!(claimsCount>0);
+  }
+  const concerns=(Array.isArray(brief.recruiter_concerns)?brief.recruiter_concerns:[]).map(briefItemText).filter(Boolean).slice(0,4);
+  if(concernsEl){
+    concernsEl.replaceChildren();
+    for(const text of concerns){const li=document.createElement('li');li.textContent=text;concernsEl.append(li);}
+  }
+  if(concernsWrap)concernsWrap.hidden=!concerns.length;
+  const swotItems=[];
+  if(Array.isArray(brief.swot)){
+    for(const item of brief.swot){const text=briefItemText(item);if(text)swotItems.push(text);}
+  }else if(brief.swot&&typeof brief.swot==='object'){
+    for(const [key,label] of [['strengths','Strength'],['weaknesses','Weakness'],['opportunities','Opportunity'],['threats','Threat']]){
+      const entries=Array.isArray(brief.swot[key])?brief.swot[key]:[];
+      const first=entries.map(briefItemText).find(Boolean);
+      if(first)swotItems.push(`${w(label)}: ${first}`);
+    }
+  }
+  if(swotEl){
+    swotEl.replaceChildren();
+    for(const text of swotItems.slice(0,4)){const li=document.createElement('li');li.textContent=text;swotEl.append(li);}
+  }
+  if(swotWrap)swotWrap.hidden=!swotItems.length;
+  card.hidden=false;
+}
+async function loadRoleBrief(){
+  const ref=el('job')?.value||'';
+  if(!ref||!readyOpportunities.has(ref)||!ref.includes('/')){
+    currentBrief=null;if(el('role-brief'))el('role-brief').hidden=true;return;
+  }
+  const seq=++briefRequestSeq;
+  const [company,opp]=ref.split('/',2);
+  try{
+    const brief=await api(`/api/opportunities/${encodeURIComponent(company)}/${encodeURIComponent(opp)}/brief`);
+    if(seq!==briefRequestSeq)return;
+    currentBrief=brief;renderRoleBrief(brief);
+  }catch{
+    if(seq===briefRequestSeq){currentBrief=null;if(el('role-brief'))el('role-brief').hidden=true;}
+  }
+}
 async function jobs(){
   const selected=el('job').value;
-  const items=await api('/api/opportunities');el('job').replaceChildren();opportunityLabels.clear();
-  for(const j of items){const label=j.company+' — '+j.role;opportunityLabels.set(j.reference,label);const o=document.createElement('option');o.value=j.reference;o.textContent=label+(j.ready?'':' ('+tr('notReady')+': '+j.reasons.join('; ')+')');o.disabled=!j.ready;el('job').append(o);}
+  const items=await api('/api/opportunities');el('job').replaceChildren();opportunityLabels.clear();readyOpportunities.clear();
+  for(const j of items){const label=j.company+' — '+j.role;opportunityLabels.set(j.reference,label);if(j.ready)readyOpportunities.add(j.reference);const o=document.createElement('option');o.value=j.reference;o.textContent=label+(j.ready?'':' ('+tr('notReady')+': '+j.reasons.join('; ')+')');o.disabled=!j.ready;el('job').append(o);}
   if(selected)el('job').value=selected;
   await updateHistory();
 }
 async function updateHistory(){
-  if(!el('job').value)return;
+  if(!el('job').value){currentBrief=null;if(el('role-brief'))el('role-brief').hidden=true;return;}
   try{const v=await api('/api/history?opportunity='+encodeURIComponent(el('job').value)+'&locale='+encodeURIComponent(el('locale').value));el('history').textContent=tr('history')+': '+v.runs;}catch(e){el('history').textContent='';}
+  await loadRoleBrief();
 }
 function show(v){
   window.interviewUiLocale??=window.uiLocale?.()||'en';
@@ -235,7 +299,7 @@ async function initialize(){
   localStorage.removeItem('interviewRun');await savedRuns();
 }
 const initialization=initialize().catch(e=>{if(e.name!=='AbortError')msg(e.message,true);});
-function translateUI(){window.applyWorkspaceLanguage?.();voiceStatus();document.documentElement.lang=window.uiLocale?.()||'en';for(let id of ['title','intro','start','play','record','stop','submit','skip','evaluate']){let key=id==='evaluate'?'report':id;el(id).textContent=tr(key)}el('answer').placeholder=tr('answer');for(const option of el('flow').options)option.textContent=tr(option.value);if(run){el('ceremony').textContent=run.greeting?tr('greeting'):tr('closing');if(el('progress'))el('progress').textContent=run.question?w('Question {n} of 10',{n:run.question.ordinal}):w('{n} of 10 confirmed',{n:run.answered||0});const prepFail=failureText(run.preparation_error);if(run.status==='preparation_failed')msg(w('Preparation needs attention. Retry or use native fixed questions.')+(prepFail?' '+prepFail:''),true);}}
+function translateUI(){window.applyWorkspaceLanguage?.();voiceStatus();document.documentElement.lang=window.uiLocale?.()||'en';for(let id of ['title','intro','start','play','record','stop','submit','skip','evaluate']){let key=id==='evaluate'?'report':id;el(id).textContent=tr(key)}el('answer').placeholder=tr('answer');for(const option of el('flow').options)option.textContent=tr(option.value);if(el('practice-mode')?.options){for(const option of el('practice-mode').options)option.textContent=w(option.value==='coached'?'Coached rehearsal':'Exam');}if(currentBrief)renderRoleBrief(currentBrief);if(run){el('ceremony').textContent=run.greeting?tr('greeting'):tr('closing');if(el('progress'))el('progress').textContent=run.question?w('Question {n} of 10',{n:run.question.ordinal}):w('{n} of 10 confirmed',{n:run.answered||0});const prepFail=failureText(run.preparation_error);if(run.status==='preparation_failed')msg(w('Preparation needs attention. Retry or use native fixed questions.')+(prepFail?' '+prepFail:''),true);}}
 
 function syncHeaderHeight(){
   const header=document.querySelector?.('.app-header');

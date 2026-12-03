@@ -207,7 +207,33 @@ INTERVIEW_SIMULATOR_TTS_BACKEND=auto</code></pre>
             </select>
           </div>
         </div>
+        <div class="field-group">
+          <label for="practice-mode">Practice mode</label>
+          <select id="practice-mode">
+            <option value="exam">Exam</option>
+            <option value="coached">Coached rehearsal</option>
+          </select>
+          <p id="practice-mode-note" class="muted">Exam scores ten answers after submission. Coached rehearsal prepares role-strategy guidance without altering exam scoring.</p>
+        </div>
       </div>
+
+      <section id="role-brief" class="card card-accent role-brief" aria-labelledby="role-brief-title" hidden>
+        <div class="role-brief-header">
+          <h2 id="role-brief-title">Role strategy &amp; readiness brief</h2>
+          <span id="role-brief-claims" class="status-pill" hidden></span>
+        </div>
+        <div id="role-brief-pills" class="brief-pills" aria-label="Requirement match summary"></div>
+        <div class="brief-grid">
+          <div id="role-brief-concerns-wrap" class="brief-section" hidden>
+            <h3>Recruiter concerns</h3>
+            <ul id="role-brief-concerns"></ul>
+          </div>
+          <div id="role-brief-swot-wrap" class="brief-section" hidden>
+            <h3>SWOT highlights</h3>
+            <ul id="role-brief-swot"></ul>
+          </div>
+        </div>
+      </section>
 
       <div class="card card-accent readiness">
         <h2>Before you begin</h2>

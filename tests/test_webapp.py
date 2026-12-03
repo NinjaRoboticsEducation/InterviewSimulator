@@ -212,3 +212,78 @@ def test_ollama_download_and_cancel_errors_return_clean_http_json(monkeypatch, t
     res = client.post("/api/preparations/req-conflict/cancel")
     assert res.status_code == 409
     assert "detail" in res.json()
+
+
+def test_opportunity_brief_endpoint_returns_pii_free_brief_and_handles_errors(monkeypatch, tmp_path):
+    from test_interview_flow import make_engine
+
+    isolated = make_engine(tmp_path)
+    base_snapshot = isolated.wiki.snapshot("example/engineer")
+    base_snapshot["snapshot_version"] = 2
+    base_snapshot["inputs"]["match_analysis"] = {
+        "matches": [
+            {"requirement_id": "req-1", "status": "match", "analysis": "Strong Python track record."},
+            {"requirement_id": "req-2", "status": "gap", "analysis": "Limited robotics hardware exposure."},
+        ],
+        "swot": {
+            "strengths": [{"text": "Deep Python delivery", "fact_ids": ["fact-abc"]}],
+            "weaknesses": ["No hardware bring-up"],
+            "opportunities": ["Platform leadership"],
+            "threats": ["Ramp-up timeline"],
+        },
+        "recruiter_concerns": [{"text": "Hardware ramp-up", "requirement_ids": ["req-2"]}],
+        "preparation_strategy": ["Prepare concrete reliability examples"],
+    }
+    base_snapshot["inputs"]["claim_ledger"] = {
+        "claims": [
+            {
+                "claim_id": "claim-1",
+                "validation": "candidate-confirmation-required",
+                "statement": "Confirm benchmark latency figure",
+            }
+        ]
+    }
+    base_snapshot["inputs"]["resume_content"] = {
+        "candidate": {"name": "Alex Example"},
+        "locales": {
+            "en": {
+                "signals": [{"block_id": "sig-1", "label": "Reliability", "text": "99.9% uptime services"}],
+                "professional_experience": [{"block_id": "exp-1", "role": "Engineer"}],
+            }
+        },
+    }
+
+    def fake_snapshot(reference: str):
+        if reference == "example/engineer":
+            return base_snapshot
+        if reference == "example/unready":
+            raise ValueError("Opportunity is not ready")
+        raise FileNotFoundError(reference)
+
+    monkeypatch.setattr(isolated.wiki, "snapshot", fake_snapshot)
+    client = TestClient(
+        webapp.create_app(isolated),
+        base_url="http://127.0.0.1",
+        headers={"X-Interview-Token": webapp.REQUEST_TOKEN},
+    )
+
+    ok = client.get("/api/opportunities/example/engineer/brief")
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body["snapshot_version"] == 2
+    assert body["requirements_summary"]["match"] == 1
+    assert body["requirements_summary"]["gap"] == 1
+    assert len(body["recruiter_concerns"]) == 1
+    assert body["swot"]["strengths"] == ["Deep Python delivery"]
+    assert len(body["confirmation_required_claims"]) == 1
+    assert "email" not in str(body) and "phone" not in str(body)
+
+    unready = client.get("/api/opportunities/example/unready/brief")
+    assert unready.status_code == 400
+    assert "not ready" in unready.json()["detail"].lower()
+
+    missing = client.get("/api/opportunities/example/missing/brief")
+    assert missing.status_code == 404
+
+    invalid = client.get("/api/opportunities/bad slug/role/brief")
+    assert invalid.status_code == 400

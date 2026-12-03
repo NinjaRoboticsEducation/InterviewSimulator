@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from .coaching import example_count
+from .coaching import example_count, role_strategy_brief
 from .config import Settings
 from .doctor import diagnostics
 from .errors import safe_failure
@@ -423,6 +423,19 @@ def home() -> str:
 @router.get("/api/opportunities")
 def opportunities():
     return [item.__dict__ for item in _active_engine().wiki.list_opportunities()]
+
+
+@router.get("/api/opportunities/{company}/{opp}/brief")
+def opportunity_brief(company: str, opp: str):
+    reference = f"{company}/{opp}"
+    try:
+        parse_ref(reference)
+        snapshot = _active_engine().wiki.snapshot(reference)
+        return role_strategy_brief(snapshot)
+    except (FileNotFoundError, KeyError) as exc:
+        raise HTTPException(404, "Opportunity not found") from exc
+    except (ValueError, InterviewWikiError) as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.get("/api/active")

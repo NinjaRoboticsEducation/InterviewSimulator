@@ -14,6 +14,20 @@ from interviewwiki.validation import validate_run
 
 from .files import reject_links
 
+SNAPSHOT_VERSION = 2
+_RESUME_PII_FIELDS = frozenset({"email", "phone", "website", "linkedin", "youtube", "photo"})
+
+
+def _strip_resume_pii(resume_content: dict[str, Any]) -> dict[str, Any]:
+    """Remove direct contact/photo PII fields from resume-content.json before snapshot storage."""
+    cleaned = dict(resume_content)
+    candidate = cleaned.get("candidate")
+    if isinstance(candidate, dict):
+        cleaned["candidate"] = {
+            key: value for key, value in candidate.items() if key not in _RESUME_PII_FIELDS
+        }
+    return cleaned
+
 
 @dataclass(frozen=True)
 class Opportunity:
@@ -102,6 +116,14 @@ class WikiAdapter:
             "research": output / "Evidence/research-sources.json",
             "manifest": output / "Reports/run-manifest.json",
         }
+        optional_paths = {
+            "resume_content": output / "Evidence/resume-content.json",
+            "claim_ledger": output / "Evidence/claim-ledger.json",
+        }
+        for key, optional_path in optional_paths.items():
+            reject_links(optional_path)
+            if optional_path.is_file():
+                paths[key] = optional_path
         for path in paths.values():
             reject_links(path)
         raw = {key: path.read_bytes() for key, path in paths.items()}
@@ -119,7 +141,10 @@ class WikiAdapter:
             for fact in inputs["candidate"].get("facts", [])
             if fact.get("confidence") == "confirmed" and fact.get("sensitive") is False
         ]
+        if isinstance(inputs.get("resume_content"), dict):
+            inputs["resume_content"] = _strip_resume_pii(inputs["resume_content"])
         return {
+            "snapshot_version": SNAPSHOT_VERSION,
             "reference": reference,
             "company": readiness.company,
             "role": readiness.role,

@@ -87,5 +87,27 @@ vm.runInContext(fs.readFileSync('src/interview_simulator/static/app.js','utf8'),
  await setupEl('reconnect-saved').onclick();
  assert.equal(setupCalls.some(p=>p.includes('/api/ollama//')),false,'empty Ollama connection must not call double-slash URL');
  assert.match(setupEl('provider-status').textContent,/Choose or create an Ollama connection first/);
- console.log('Navigation lock, frozen language, non-JSON server error, unmasked provider errors, failureText spacing, local auto-detection and Ollama guard passed');
+ // Phase 1: Step 3 Role Strategy & Readiness Brief (#role-brief) rendering
+ setupCtx.fetch=async(path)=>{setupCalls.push(path);
+  if(path==='/api/opportunities')return {ok:true,json:async()=>[{reference:'acme-robotics/staff-ai-engineer',company:'Acme Robotics',role:'Staff AI Engineer',ready:true,reasons:[]}]};
+  if(path.startsWith('/api/history'))return {ok:true,json:async()=>({runs:2})};
+  if(path==='/api/opportunities/acme-robotics/staff-ai-engineer/brief')return {ok:true,json:async()=>({
+   snapshot_version:2,
+   requirements_summary:{match:6,partial:3,gap:1,unknown:2},
+   recruiter_concerns:['Production latency SLO ownership','Cross-team architecture alignment'],
+   swot:{strengths:['Deep ADK runtime experience'],weaknesses:['Limited hardware fleet ops'],opportunities:['Lead AI platform rollout'],threats:['Aggressive hiring timeline']},
+   confirmation_required_claims:[{claim_id:'c1'},{claim_id:'c2'}]
+  })};
+  return {ok:true,json:async()=>({})};
+ };
+ await vm.runInContext('jobs()',setupCtx);
+ assert.equal(setupCalls.includes('/api/opportunities/acme-robotics/staff-ai-engineer/brief'),true,'ready opportunity must fetch /brief');
+ assert.equal(setupEl('role-brief').hidden,false,'role-brief card must be visible when brief loads');
+ assert.deepEqual(setupEl('role-brief-pills').children.map(n=>n.textContent),['Match: 6','Partial: 3','Gap: 1','Unknown: 2']);
+ assert.equal(setupEl('role-brief-claims').textContent,'2 claims need confirmation');
+ assert.equal(setupEl('role-brief-claims').hidden,false);
+ assert.deepEqual(setupEl('role-brief-concerns').children.map(n=>n.textContent),['Production latency SLO ownership','Cross-team architecture alignment']);
+ assert.equal(setupEl('role-brief-swot').children[0].textContent,'Strength: Deep ADK runtime experience');
+ assert.equal(setupEl('role-brief-swot').children.length,4);
+ console.log('Navigation lock, frozen language, non-JSON server error, unmasked provider errors, failureText spacing, local auto-detection, Ollama guard and Role Strategy Brief passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

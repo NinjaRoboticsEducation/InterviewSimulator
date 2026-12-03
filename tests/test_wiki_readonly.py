@@ -251,6 +251,18 @@ def test_simulator_snapshot_reads_valid_package_without_writes(
     )
     service.run_prepare(ref)
     populate_valid_artifacts(Config.load(wiki), ref)
+    # Populate all PII contact fields on disk to verify Snapshot v2 strips 100% of them
+    resume_path = wiki / f"Output/{ref}/Evidence/resume-content.json"
+    resume_data = json.loads(resume_path.read_text(encoding="utf-8"))
+    resume_data["candidate"].update({
+        "email": "private@example.test",
+        "phone": "+81-90-1234-5678",
+        "website": "https://example.test/candidate",
+        "linkedin": "https://linkedin.com/in/candidate",
+        "youtube": "https://youtube.com/@candidate",
+        "location": "Tokyo, Japan",
+    })
+    resume_path.write_text(json.dumps(resume_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     service.resume_render(ref)
     service.manifest_finalize(ref)
     assert service.run_validate(ref, strict=True)["valid"]
@@ -273,6 +285,40 @@ def test_simulator_snapshot_reads_valid_package_without_writes(
         for path in wiki.rglob("*")
         if path.is_file()
     }
+    assert snapshot["snapshot_version"] == 2
     assert snapshot["reference"] == ref
     assert snapshot["inputs"]["candidate"]["facts"]
+    assert "resume_content" in snapshot["inputs"]
+    assert "claim_ledger" in snapshot["inputs"]
+    assert snapshot["hashes"]["resume_content"] == sha256_file(resume_path)
+    assert snapshot["hashes"]["claim_ledger"] == sha256_file(
+        wiki / f"Output/{ref}/Evidence/claim-ledger.json"
+    )
+    candidate_section = snapshot["inputs"]["resume_content"]["candidate"]
+    for pii_field in ("email", "phone", "website", "linkedin", "youtube", "photo"):
+        assert pii_field not in candidate_section
+    assert candidate_section["location"] == "Tokyo, Japan"
+    assert "private@example.test" not in json.dumps(snapshot)
+    assert "+81-90-1234-5678" not in json.dumps(snapshot)
     assert before == after
+
+
+def test_strip_resume_pii_removes_all_contact_and_photo_fields():
+    raw = {
+        "schema_version": 2,
+        "candidate": {
+            "email": "a@example.test",
+            "phone": "123-456",
+            "website": "https://a.test",
+            "linkedin": "https://linkedin.com/in/a",
+            "youtube": "https://youtube.com/@a",
+            "photo": "assets/profile.png",
+            "location": "Tokyo",
+            "consent_to_publish": True,
+        },
+        "locales": {"en": {}, "ja": {}},
+    }
+    cleaned = simulator_wiki._strip_resume_pii(raw)
+    assert cleaned["candidate"] == {"location": "Tokyo", "consent_to_publish": True}
+    # Original dict is not mutated
+    assert raw["candidate"]["email"] == "a@example.test"

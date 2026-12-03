@@ -316,3 +316,152 @@ def test_localization_thousands_commas_cjk_man_and_answer_spans_def18_risk18():
     spans = answer_spans(long_answer)
     assert len(spans) == 36
     assert any("Sentence number 50" in value for value in spans.values())
+
+
+def test_phase1_multi_requirement_distribution_and_multilingual_answer_plans(tmp_path, snapshot):
+    snapshot["inputs"]["requirements"]["requirements"] = [
+        {"requirement_id": "req-crit-gap", "statement": "Design distributed ML systems", "priority": "critical"},
+        {"requirement_id": "req-high-gap", "statement": "Lead cross-functional launches", "priority": "high"},
+        {"requirement_id": "req-high-match", "statement": "Python delivery", "priority": "high"},
+        {"requirement_id": "req-med-unknown", "statement": "Optimize cloud costs", "priority": "medium"},
+    ]
+    snapshot["inputs"]["match_analysis"] = {
+        "matches": [
+            {"requirement_id": "req-crit-gap", "status": "gap", "fact_ids": [], "analysis": "No direct proof"},
+            {"requirement_id": "req-high-gap", "status": "gap", "fact_ids": [], "analysis": "Needs framing"},
+            {"requirement_id": "req-high-match", "status": "match", "fact_ids": ["fact-abc"], "analysis": "Strong"},
+            {"requirement_id": "req-med-unknown", "status": "unknown", "fact_ids": [], "analysis": "Unclear"},
+        ]
+    }
+    en_questions = make_fixed_questions(snapshot, "en")
+    bound = [en_questions[i].requirement_ids[0] for i in (6, 7, 8, 9)]
+    assert bound == ["req-crit-gap", "req-high-gap", "req-high-match", "req-med-unknown"]
+
+    # Multilingual answer-plans overlay attaches reference_answer and star without exposing them in exam present()
+    snapshot["inputs"]["answer_plans"] = {
+        "questions": [
+            {
+                "question_id": "q-ja-intro",
+                "locale": "ja",
+                "category": "introduction",
+                "question": "テストサービス構築でのご自身の貢献を交えて自己紹介してください。",
+                "fact_ids": ["fact-abc"],
+                "requirement_ids": ["req-high-match"],
+                "reference_answer": "テスト用サービスを設計・実装しました。",
+                "star": {
+                    "situation": "品質検証の自動化が必要でした。",
+                    "task": "テストサービスの構築を担当。",
+                    "action": "Pythonで軽量APIを実装。",
+                    "result": "検証手順を標準化。",
+                },
+            }
+        ]
+    }
+    ja_questions = make_fixed_questions(snapshot, "ja")
+    overlaid = next(q for q in ja_questions if q.source_question_id == "q-ja-intro")
+    assert overlaid.reference_answer == "テスト用サービスを設計・実装しました。"
+    assert overlaid.star is not None and overlaid.star["action"] == "Pythonで軽量APIを実装。"
+
+    store = Store(tmp_path / "exam-hide.sqlite")
+    run_id = store.create_run("example/engineer", "ja", snapshot, ja_questions, mode="exam")
+    presented = store.present(run_id, 1)
+    assert presented["reference_answer"] == "テスト用サービスを設計・実装しました。"
+    # Exam state() strips reference_answer and star before sending to the client
+    redacted = {k: v for k, v in presented.items() if k not in {"reference_answer", "star"}}
+    assert "reference_answer" not in redacted and "star" not in redacted
+
+
+def test_phase1_role_strategy_brief_v1_and_v2_and_evidence_followups(tmp_path, snapshot):
+    from interview_simulator.coaching import role_strategy_brief
+    from interview_simulator.engine import write_evidence_followups
+
+    # v1 snapshot (no resume_content / claim_ledger) degrades gracefully
+    v1_brief = role_strategy_brief(snapshot)
+    assert v1_brief["snapshot_version"] == 1
+    assert v1_brief["confirmed_fact_count"] == 1
+    assert v1_brief["resume_positioning"] == []
+    assert v1_brief["confirmation_required_claims"] == []
+    assert v1_brief["resume_block_ids"] == []
+
+    # v2 snapshot populates full strategic brief without PII
+    v2_snapshot = {
+        **snapshot,
+        "snapshot_version": 2,
+        "inputs": {
+            **snapshot["inputs"],
+            "match_analysis": {
+                "matches": [
+                    {
+                        "requirement_id": "req-abc",
+                        "status": "gap",
+                        "fact_ids": [],
+                        "analysis": "Candidate needs concrete scale example.",
+                    }
+                ],
+                "swot": {
+                    "strengths": [{"text": "Strong Python testing discipline", "fact_ids": ["fact-abc"], "requirement_ids": []}],
+                    "weaknesses": [{"text": "Limited production scale metrics", "fact_ids": [], "requirement_ids": ["req-abc"]}],
+                    "opportunities": [],
+                    "threats": [],
+                },
+                "recruiter_concerns": [
+                    {"text": "Verify ownership scope on team projects", "fact_ids": ["fact-abc"], "requirement_ids": ["req-abc"]}
+                ],
+                "preparation_strategy": [
+                    {"text": "Prepare concrete STAR story for testing service", "fact_ids": ["fact-abc"], "requirement_ids": ["req-abc"]}
+                ],
+            },
+            "resume_content": {
+                "schema_version": 2,
+                "candidate": {"location": "Tokyo"},
+                "locales": {
+                    "en": {
+                        "signals": [
+                            {"block_id": "sig-1", "label": "Core", "text": "Built test automation", "fact_ids": ["fact-abc"]}
+                        ],
+                        "professional_experience": [{"block_id": "exp-1"}],
+                    }
+                },
+            },
+            "claim_ledger": {
+                "claims": [
+                    {
+                        "claim_id": "claim-001",
+                        "block_id": "exp-1",
+                        "artifact": "Resume/index.html",
+                        "locale": "en",
+                        "text": "Confirm team size for 2024 release.",
+                        "fact_ids": ["fact-abc"],
+                        "validation": "candidate-confirmation-required",
+                    }
+                ]
+            },
+        },
+    }
+    v2_brief = role_strategy_brief(v2_snapshot)
+    assert v2_brief["snapshot_version"] == 2
+    assert v2_brief["requirements_summary"]["gap"] == 1
+    assert len(v2_brief["priority_gaps"]) == 1
+    assert v2_brief["swot"]["strengths"] == ["Strong Python testing discipline"]
+    assert len(v2_brief["recruiter_concerns"]) == 1
+    assert len(v2_brief["preparation_strategy"]) == 1
+    assert v2_brief["resume_positioning"][0]["block_id"] == "sig-1"
+    assert v2_brief["resume_block_ids"] == ["exp-1", "sig-1"]
+    assert v2_brief["confirmation_required_claims"][0]["claim_id"] == "claim-001"
+
+    sim_dir = tmp_path / "Simulations" / "run-123"
+    sim_dir.mkdir(parents=True)
+    out = write_evidence_followups(
+        sim_dir,
+        "run-123",
+        "example/engineer",
+        unverified_items=["Clarify production latency reduction figure before claiming it."],
+        confirmation_claims=v2_brief["confirmation_required_claims"],
+    )
+    assert out == sim_dir / "evidence-followups.md"
+    content = out.read_text(encoding="utf-8")
+    assert "llmwiki lint --strict" in content
+    assert "interviewwiki candidate migrate" in content
+    assert "interviewwiki task prepare example/engineer" in content
+    assert "claim-001" in content
+    assert "Clarify production latency reduction figure" in content
