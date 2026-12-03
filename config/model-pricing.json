@@ -6,6 +6,15 @@
         "structured": true,
         "input_rate": 0.75,
         "output_rate": 3.75
+      },
+      "gemini-4-hydrogen": {
+        "structured": true
+      },
+      "gemini-4-neon": {
+        "structured": true
+      },
+      "gemini-4-carbon": {
+        "structured": true
       }
     },
     "openai": {

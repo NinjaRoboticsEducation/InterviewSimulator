@@ -151,5 +151,8 @@ vm.runInContext(fs.readFileSync('src/interview_simulator/static/app.js','utf8'),
  assert.equal(coachCalls.some(c=>c.path==='/api/coaching/action-items/42'&&c.method==='PATCH'&&c.body?.status==='practised'),true,'action item toggle must PATCH status');
  await setupEl('grant-calls').onclick();
  assert.equal(coachCalls.some(c=>c.path==='/api/runs/run-coach/report/grant-calls'&&c.method==='POST'&&c.body?.extra===12),true,'grant-calls must POST +12 calls');
+ const msg503=vm.runInContext("failureText({code:'TEMPORARY_UNAVAILABLE',http_status:503,message:'Provider temporarily overloaded (HTTP 503). Retry shortly or switch models.'})",setupCtx);
+ assert.match(msg503,/HTTP 503/);
+ assert.doesNotMatch(msg503,/The selected AI model is unavailable/);
  console.log('Navigation lock, frozen language, non-JSON server error, unmasked provider errors, failureText spacing, local auto-detection, Ollama guard, Role Strategy Brief, Career Coach, Action Plan and Call-Grant passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

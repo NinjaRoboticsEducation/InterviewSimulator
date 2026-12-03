@@ -89,7 +89,12 @@ class ModelPlan(BaseModel):
 
 _DEFAULT_PRICING_VERIFIED_UNTIL = date(2027, 12, 31)
 _DEFAULT_KNOWN: dict[str, dict[str, dict[str, Any]]] = {
-    "google": {"gemini-3.8-flash": {"structured": True, "input_rate": 0.75, "output_rate": 3.75}},
+    "google": {
+        "gemini-3.8-flash": {"structured": True, "input_rate": 0.75, "output_rate": 3.75},
+        "gemini-4-hydrogen": {"structured": True},
+        "gemini-4-neon": {"structured": True},
+        "gemini-4-carbon": {"structured": True},
+    },
     "openai": {
         "gpt-6.1-sol": {"structured": True, "input_rate": 2.0, "output_rate": 10.0},
         "gpt-6-astra": {"structured": True},

@@ -68,12 +68,40 @@ class ProviderService:
         )
         self.transport = transport
         self._catalog: dict[str, tuple[float, list[dict]]] = {}
-        self._verified: set[tuple[str, str]] = set()
+        self._verified_path = settings.state_root / "verified-models.json"
+        reject_links(self._verified_path)
+        self._verified: set[tuple[str, str]] = self._load_verified_models()
         self._cooldowns: dict[str, float] = {}
         self.detected_local_endpoint: str | None = None
         from .ollama import Ollama
 
         self.ollama = Ollama(self)
+
+    def _load_verified_models(self) -> set[tuple[str, str]]:
+        if not self._verified_path.is_file():
+            return set()
+        try:
+            raw = json.loads(self._verified_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+        entries = raw.get("verified") if isinstance(raw, dict) else raw
+        if not isinstance(entries, list):
+            return set()
+        verified: set[tuple[str, str]] = set()
+        for item in entries:
+            if (
+                isinstance(item, list)
+                and len(item) == 2
+                and item[0] in HOSTS
+                and isinstance(item[1], str)
+                and re.fullmatch(r"[\w./:-]{1,150}", item[1])
+            ):
+                verified.add((item[0], item[1]))
+        return verified
+
+    def _save_verified_models(self) -> None:
+        reject_links(self._verified_path)
+        save_private_json(self._verified_path, {"verified": sorted([list(pair) for pair in self._verified])})
 
     @staticmethod
     def _has_ssl_cause(exc: BaseException) -> bool:
@@ -169,7 +197,8 @@ class ProviderService:
                     follow_redirects=False,
                     timeout=httpx.Timeout(120, connect=10),
                 ) as client:
-                    for attempt in range(2):
+                    max_attempts = 3 if method != "GET" else 2
+                    for attempt in range(max_attempts):
                         async with client.stream(
                             method, HOSTS[provider] + path, headers=headers, json=body, params=params
                         ) as response:
@@ -198,11 +227,33 @@ class ProviderService:
                                     await asyncio.sleep(seconds)
                                     continue
                                 if method != "GET":
+                                    if response.status_code == 503 and attempt < max_attempts - 1:
+                                        retry_header = response.headers.get("retry-after")
+                                        retry_seconds = retry_delay(retry_header)
+                                        if retry_seconds is not None and retry_seconds > 5:
+                                            raise ProviderError(
+                                                "Provider temporarily overloaded (HTTP 503). Resume after the displayed delay.",
+                                                code="TEMPORARY_UNAVAILABLE",
+                                                retry_after=retry_seconds,
+                                                http_status=503,
+                                                dispatch="not_sent",
+                                            )
+                                        await asyncio.sleep(
+                                            retry_seconds
+                                            if retry_seconds is not None
+                                            else (1.0 if attempt == 0 else 2.5)
+                                        )
+                                        continue
+                                    msg = (
+                                        "Provider temporarily overloaded (HTTP 503). Retry shortly or switch models."
+                                        if response.status_code == 503
+                                        else f"Provider temporarily unavailable (HTTP {response.status_code}). Retry explicitly."
+                                    )
                                     raise ProviderError(
-                                        "Provider temporarily unavailable. Retry explicitly.",
+                                        msg,
                                         code="TEMPORARY_UNAVAILABLE",
                                         http_status=response.status_code,
-                                        dispatch="unknown",
+                                        dispatch="not_sent" if response.status_code == 503 else "unknown",
                                     )
                             if response.status_code != 200:
                                 if provider == "google" and response.status_code == 400:
@@ -580,6 +631,7 @@ class ProviderService:
         if json.loads(text) != {"ok": True}:
             raise ProviderError("Model did not pass the structured-output test")
         self._verified.add((binding.provider, binding.model))
+        self._save_verified_models()
         self._catalog.pop(binding.provider, None)
         if progress:
             progress(1, 1)

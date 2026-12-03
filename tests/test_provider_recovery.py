@@ -280,3 +280,104 @@ def test_preparation_cancel_settles_worker_and_saved_run(tmp_path, monkeypatch):
         assert engine.store.get_run(run_id)["status"] == "cancelled"
 
     asyncio.run(exercise())
+
+
+def test_google_503_post_retries_with_backoff_while_504_does_not(tmp_path, monkeypatch):
+    import httpx
+
+    from interview_simulator.config import Settings
+    from interview_simulator.providers.base import Binding, ProviderError
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("interview_simulator.providers.service.asyncio.sleep", no_sleep)
+    settings = Settings(tmp_path, tmp_path / "wiki", tmp_path / ".simulator")
+    settings.state_root.mkdir(parents=True, exist_ok=True)
+    calls_503 = 0
+
+    def handler_503(request: httpx.Request) -> httpx.Response:
+        nonlocal calls_503
+        calls_503 += 1
+        if calls_503 < 3:
+            return httpx.Response(503, json={"error": {"status": "UNAVAILABLE"}})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"ok": true}'}]}}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3},
+            },
+        )
+
+    service = ProviderService(settings, transport=httpx.MockTransport(handler_503))
+    service.credentials.set("google", "AIza-test-key-12345", remember=False)
+    binding = Binding(provider="google", model="gemini-4-hydrogen", max_output_tokens=256)
+    text, _meta = asyncio.run(service.generate(binding, "Return JSON", "ping"))
+    assert calls_503 == 3 and text == '{"ok": true}'
+
+    calls_504 = 0
+
+    def handler_504(request: httpx.Request) -> httpx.Response:
+        nonlocal calls_504
+        calls_504 += 1
+        return httpx.Response(504, json={"error": {"status": "DEADLINE_EXCEEDED"}})
+
+    service_504 = ProviderService(settings, transport=httpx.MockTransport(handler_504))
+    service_504.credentials.set("google", "AIza-test-key-12345", remember=False)
+    with pytest.raises(ProviderError) as exc_info:
+        asyncio.run(service_504.generate(binding, "Return JSON", "ping"))
+    assert calls_504 == 1 and exc_info.value.http_status == 504
+
+
+def test_google_gemini4_catalog_and_persistent_verified_models(tmp_path):
+    import httpx
+
+    from interview_simulator.config import Settings
+    from interview_simulator.providers.base import Binding
+
+    settings = Settings(tmp_path, tmp_path / "wiki", tmp_path / ".simulator")
+    settings.state_root.mkdir(parents=True, exist_ok=True)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/models"):
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "name": "models/gemini-4-hydrogen",
+                            "displayName": "Gemini 4 Hydrogen",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/gemini-custom-preview",
+                            "displayName": "Gemini Custom Preview",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"ok": true}'}]}}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3},
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    service = ProviderService(settings, transport=transport)
+    service.credentials.set("google", "AIza-test-key-12345", remember=False)
+    models = asyncio.run(service.discover("google", refresh=True))
+    by_id = {m["id"]: m for m in models}
+    assert by_id["gemini-4-hydrogen"]["compatible"] is True
+    assert by_id["gemini-custom-preview"]["compatible"] is False
+
+    asyncio.run(service.probe(Binding(provider="google", model="gemini-custom-preview")))
+    assert (settings.state_root / "verified-models.json").is_file()
+
+    restarted = ProviderService(settings, transport=transport)
+    restarted.credentials.set("google", "AIza-test-key-12345", remember=False)
+    reloaded = {m["id"]: m for m in asyncio.run(restarted.discover("google", refresh=True))}
+    assert reloaded["gemini-custom-preview"]["compatible"] is True
+    assert reloaded["gemini-custom-preview"]["tested"] is True

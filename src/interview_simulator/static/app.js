@@ -617,6 +617,7 @@ function failureText(failure,rawDetail=''){
   if(failure.code==='RATE_LIMITED')return w('The provider rate limit was reached. Wait before retrying or switch to another provider. Your saved work is kept.')+(wait?' '+w('Retry after {n} seconds.',{n:wait}):'');
   if(failure.code==='TIMEOUT')return w('The provider request timed out. Retry explicitly or switch to a local model or another provider. Your saved work is kept.');
   if(failure.code==='PROVIDER_UNAVAILABLE')return formatSpecific('Could not reach the selected provider. Check your network, VPN/proxy, or provider settings, or switch to a local model. Your saved work is kept.');
+  if(failure.code==='TEMPORARY_UNAVAILABLE'&&failure.http_status===503)return w('The provider is temporarily overloaded (HTTP 503). Retry shortly or switch to a local AI model or another provider. Your saved work is kept.')+(wait?' '+w('Retry after {n} seconds.',{n:wait}):'');
   if(failure.recovery==='switch_provider'||['TEMPORARY_UNAVAILABLE','PROVIDER_REFUSAL'].includes(failure.code))return w(providerAdvice);
   const message=w(failure.code);
   return (message===failure.code?(failure.message||failure.code):message)+(wait?' '+w('Retry after {n} seconds.',{n:wait}):'');
