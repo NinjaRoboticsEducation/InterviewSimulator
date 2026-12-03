@@ -211,12 +211,16 @@ class InterviewEngine:
         *,
         ordinal: int | None = None,
         phase: str | None = None,
+        cloud_consent: bool = False,
         custom_model: Any | None = None,
     ) -> dict[str, Any]:
         """Execute one grounded Career Coach turn, persist turns/action items, and write followups."""
         session = self.store.get_coaching_session(session_id)
         if session.get("status") != "active":
             raise ValueError("Coaching session is closed")
+        plan = self.providers.plan if hasattr(self, "providers") else ModelPlan()
+        if plan.coaching.is_cloud and not cloud_consent:
+            raise ValueError("Confirm cloud text processing before sending cloud coaching turns.")
         run_id = session.get("run_id")
         if run_id:
             snapshot = self.store.get_run(run_id)["snapshot"]
