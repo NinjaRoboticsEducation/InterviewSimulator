@@ -871,6 +871,169 @@
     color: var(--ink);
   }
 
+  .brief-progress {
+    font-weight: 500;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Career-Coach UI (Steps 3, 5, 6) */
+  .coach-subpanel {
+    border-block-start: 1px solid var(--line);
+    padding-block-start: 1rem;
+    display: grid;
+    gap: 0.875rem;
+  }
+
+  .coach-transcript {
+    display: grid;
+    gap: 0.875rem;
+  }
+
+  .coach-transcript:empty {
+    display: none;
+  }
+
+  .coach-turn {
+    display: grid;
+    gap: 0.625rem;
+    padding: 0.875rem 1rem;
+    background: var(--canvas);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+  }
+
+  .coach-turn-user {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--charcoal);
+  }
+
+  .coach-turn-reply {
+    font-size: 0.9375rem;
+    color: var(--ink);
+    white-space: pre-wrap;
+  }
+
+  .coach-grounding-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+
+  @container (inline-size >= 38rem) {
+    .coach-grounding-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .coach-grounding-col {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    padding: 0.75rem 0.875rem;
+    display: grid;
+    gap: 0.45rem;
+    align-content: start;
+  }
+
+  .coach-grounding-col h4 {
+    margin: 0;
+    font-size: 0.8125rem;
+    font-weight: 700;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .coach-grounding-col ul {
+    margin: 0;
+    padding-inline-start: 1.125rem;
+    display: grid;
+    gap: 0.35rem;
+    font-size: 0.84375rem;
+  }
+
+  .unverified-badge {
+    display: inline-flex;
+    align-items: center;
+    background: color-mix(in srgb, var(--error) 8%, var(--paper));
+    color: var(--error);
+    border: 1px solid color-mix(in srgb, var(--error) 35%, var(--line));
+    border-radius: var(--radius-pill);
+    padding: 0.1rem 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    margin-inline-end: 0.35rem;
+  }
+
+  .coach-composer {
+    display: grid;
+    gap: 0.625rem;
+  }
+
+  textarea.coach-input {
+    min-block-size: 4.5rem;
+    line-height: 1.5;
+  }
+
+  .review-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    flex: none;
+  }
+
+  .coach-inline-feedback {
+    margin-block-start: 0.75rem;
+    padding: 0.75rem 0.875rem;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-inline-start: 3px solid var(--charcoal);
+    border-radius: var(--radius-control);
+    display: grid;
+    gap: 0.5rem;
+  }
+
+  .action-plan-section {
+    border-block-start: 1px solid var(--line);
+    padding-block-start: 1rem;
+    display: grid;
+    gap: 0.625rem;
+  }
+
+  .action-plan-list {
+    display: grid;
+    gap: 0.5rem;
+  }
+
+  .action-item-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem;
+    padding: 0.75rem 0.875rem;
+    background: var(--canvas);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+  }
+
+  .action-item-text {
+    display: grid;
+    gap: 0.2rem;
+    flex: 1 1 14rem;
+  }
+
+  .action-item-row select {
+    inline-size: auto;
+    min-inline-size: 8rem;
+    min-block-size: 2.25rem;
+    padding: 0.35rem 0.625rem;
+    font-size: 0.8125rem;
+  }
+
   /* Interview screen */
   .interview-meta {
     display: grid;
@@ -1635,7 +1798,8 @@
     .privacy-pill,
     .save-badge,
     .status-pill,
-    .brief-pill {
+    .brief-pill,
+    .unverified-badge {
       border: 1px solid CanvasText;
     }
 
@@ -1665,6 +1829,7 @@
   @media print {
     .skip-link,
     .report-history,
+    .coach-panel,
     .app-header,
     .workflow,
     footer,

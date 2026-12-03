@@ -222,6 +222,7 @@ INTERVIEW_SIMULATOR_TTS_BACKEND=auto</code></pre>
           <h2 id="role-brief-title">Role strategy &amp; readiness brief</h2>
           <span id="role-brief-claims" class="status-pill" hidden></span>
         </div>
+        <p id="role-brief-progress" class="muted brief-progress" hidden></p>
         <div id="role-brief-pills" class="brief-pills" aria-label="Requirement match summary"></div>
         <div class="brief-grid">
           <div id="role-brief-concerns-wrap" class="brief-section" hidden>
@@ -231,6 +232,19 @@ INTERVIEW_SIMULATOR_TTS_BACKEND=auto</code></pre>
           <div id="role-brief-swot-wrap" class="brief-section" hidden>
             <h3>SWOT highlights</h3>
             <ul id="role-brief-swot"></ul>
+          </div>
+        </div>
+        <div class="actions role-brief-actions">
+          <button type="button" id="pre-coach-btn" class="secondary">Pre-interview coach</button>
+        </div>
+        <div id="pre-coach-panel" class="coach-subpanel" hidden>
+          <div id="pre-coach-transcript" class="coach-transcript" aria-live="polite"></div>
+          <div class="coach-composer">
+            <label for="pre-coach-input" class="visually-hidden">Ask your pre-interview coach</label>
+            <textarea id="pre-coach-input" class="coach-input" rows="2" placeholder="Ask how to position your confirmed experience for this role…"></textarea>
+            <div class="actions">
+              <button type="button" id="pre-coach-send">Ask coach</button>
+            </div>
           </div>
         </div>
       </section>
@@ -342,6 +356,7 @@ INTERVIEW_SIMULATOR_TTS_BACKEND=auto</code></pre>
         <div class="actions-group">
           <button type="button" id="stop-report" class="secondary" hidden>Stop report work</button>
           <button type="button" id="retry-report" class="secondary">Resume unfinished report</button>
+          <button type="button" id="grant-calls" class="secondary" hidden>Grant +12 calls &amp; resume</button>
           <button type="button" id="download-md" class="secondary">Download Markdown</button>
           <button type="button" id="download-html" class="secondary">Download HTML</button>
           <button type="button" id="print-report" class="secondary">Print report</button>
@@ -350,6 +365,32 @@ INTERVIEW_SIMULATOR_TTS_BACKEND=auto</code></pre>
       </div>
 
       <div id="report" aria-live="polite"></div>
+
+      <section id="coach-panel" class="card card-accent coach-panel" aria-labelledby="coach-panel-title" hidden>
+        <div class="role-brief-header">
+          <h2 id="coach-panel-title">Career-coach debrief</h2>
+          <span id="coach-status" class="status-pill" aria-live="polite"></span>
+        </div>
+        <p class="muted">Discuss your report, reframe weak answers using confirmed facts, and build your next practice plan.</p>
+        <div class="actions coach-quick-actions">
+          <button type="button" id="coach-quick-lowest" class="secondary button-compact">Improve lowest-scoring topic</button>
+          <button type="button" id="coach-quick-skipped" class="secondary button-compact">Coach skipped questions</button>
+          <button type="button" id="coach-quick-concerns" class="secondary button-compact">Address recruiter concerns</button>
+        </div>
+        <div id="coach-transcript" class="coach-transcript" aria-live="polite"></div>
+        <div class="coach-composer">
+          <label for="coach-input" class="visually-hidden">Ask your career coach</label>
+          <textarea id="coach-input" class="coach-input" rows="2" placeholder="Ask about a question, gap, or how to frame your confirmed experience…"></textarea>
+          <div class="actions">
+            <button type="button" id="coach-send">Ask coach</button>
+            <button type="button" id="coach-stop" class="secondary" hidden>Stop coach</button>
+          </div>
+        </div>
+        <div id="action-plan-section" class="action-plan-section">
+          <h3>Career action plan</h3>
+          <div id="action-plan-list" class="action-plan-list"></div>
+        </div>
+      </section>
 
       <section class="card report-history">
         <h2>Saved interviews</h2>

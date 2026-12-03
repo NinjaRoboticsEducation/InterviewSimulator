@@ -465,3 +465,87 @@ def test_phase1_role_strategy_brief_v1_and_v2_and_evidence_followups(tmp_path, s
     assert "interviewwiki task prepare example/engineer" in content
     assert "claim-001" in content
     assert "Clarify production latency reduction figure" in content
+
+
+def test_phase3_engine_coaching_orchestration_followups_and_grant_calls(tmp_path, snapshot):
+    import asyncio
+    import json
+    from pathlib import Path
+
+    from google import genai
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.llm_request import LlmRequest
+    from google.adk.models.llm_response import LlmResponse
+
+    from interview_simulator.config import Settings
+    from interview_simulator.engine import InterviewEngine
+
+    wiki_root = tmp_path / "InterviewWiki"
+    wiki_root.mkdir()
+    src_yaml = Path(__file__).resolve().parents[1] / "InterviewWiki" / "interviewwiki.yaml"
+    (wiki_root / "interviewwiki.yaml").write_text(src_yaml.read_text(encoding="utf-8"), encoding="utf-8")
+    sim_dir = wiki_root / "Output" / "example" / "engineer" / "Simulations"
+    sim_dir.mkdir(parents=True)
+    cfg = Settings(tmp_path, wiki_root, tmp_path / ".simulator")
+    engine = InterviewEngine(cfg)
+    questions = make_fixed_questions(snapshot, "en")
+    run_id = engine.store.create_run("example/engineer", "en", snapshot, questions)
+
+    # 1. Start coaching session & send turn with an unverified metric -> persists turn, action item, and evidence-followups.md
+    started = engine.start_coaching_session(run_id=run_id, phase="post_interview")
+    session_id = started["session_id"]
+    assert started["opportunity"] == "example/engineer"
+
+    class StubCoach(BaseLlm):
+        async def generate_content_async(self, llm_request: LlmRequest, stream: bool = False):
+            payload = {
+                "reply": "Use fact-abc and consider verifying whether you improved throughput by 85%.",
+                "confirmed_facts": [{"fact_id": "fact-abc", "statement": "Built a test service."}],
+                "company_sources": [],
+                "suggested_framing": ["Focus on your direct test architecture."],
+                "unverified_gaps": [],
+                "action_items": [
+                    {
+                        "title": "Drill portfolio story",
+                        "action_text": "Practice explaining test service trade-offs in 90 seconds.",
+                        "category": "portfolio",
+                        "dimension": "specificity",
+                        "requirement_id": "req-abc",
+                    }
+                ],
+            }
+            yield LlmResponse(
+                content=genai.types.Content(role="model", parts=[genai.types.Part(text=json.dumps(payload))])
+            )
+
+    async def run_turn():
+        try:
+            return await engine.send_coaching_turn(
+                session_id,
+                "Coach me on my portfolio answer.",
+                ordinal=5,
+                custom_model=StubCoach(model="stub-coach"),
+            )
+        finally:
+            await engine.coach.close()
+
+    turn_res = asyncio.run(run_turn())
+    assert turn_res["grounding_status"] == "flagged_unverified"
+    assert len(turn_res["action_items"]) == 1
+    assert (sim_dir / run_id / "evidence-followups.md").is_file()
+
+    # 2. get_run_coaching hydrates persisted session, turns, action items, brief, and progress
+    hydrated = engine.get_run_coaching(run_id)
+    assert hydrated["session"]["session_id"] == session_id
+    assert len(hydrated["session"]["turns"]) == 2
+    assert len(hydrated["action_items"]) == 1
+
+    # 3. Close coaching session blocks further turns
+    closed = engine.close_coaching_session(session_id)
+    assert closed["status"] == "closed"
+
+    # 4. In-app grant_report_calls adds +12 extra calls cleanly on a paused/draft report
+    engine.store.report_state(run_id, "incomplete")
+    granted = engine.grant_report_calls(run_id, extra=12)
+    assert granted["extra_calls"] == 12
+    assert engine.store.get_run(run_id)["extra_calls"] == 12

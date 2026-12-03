@@ -471,3 +471,110 @@ def test_ollama_qualification_requires_all_tasks_and_rejects_invention(
         assert asyncio.run(service.probe_ollama(binding))["checks"] == 9
         assert service.ollama.profiles[connection]["qualified"][binding.model]["digest"] == "fictional-digest"
     assert len(calls) == 9
+
+
+def test_sqlite_v3_to_v4_migration_and_coaching_storage(tmp_path):
+    import sqlite3
+
+    from interview_simulator.questions import Question
+    from interview_simulator.report import render_report
+    from interview_simulator.storage import Store
+
+    db_path = tmp_path / "question-bank.sqlite"
+    with sqlite3.connect(db_path) as db:
+        db.execute(
+            "CREATE TABLE runs (run_id TEXT PRIMARY KEY, opportunity TEXT NOT NULL, locale TEXT NOT NULL, "
+            "mode TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, snapshot_json TEXT NOT NULL, "
+            "questions_json TEXT NOT NULL, flow_mode TEXT NOT NULL DEFAULT 'fixed', revision INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execute("PRAGMA user_version=3")
+
+    store = Store(db_path)
+    backup = tmp_path / "question-bank.pre-v4.sqlite"
+    assert backup.is_file()
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+
+    questions = [
+        Question(f"q-{i}", c, f"Q{i}?", "en", [], [])
+        for i, c in enumerate(("personal", "professionalism", "portfolio", "role", "company") * 2, 1)
+    ]
+    run1 = store.create_run("example/engineer", "en", {"hashes": {}}, questions)
+    run2 = store.create_run("example/engineer", "en", {"hashes": {}}, questions)
+    for rid, base_score in [(run1, 60.0), (run2, 80.0)]:
+        for ordinal in range(1, 11):
+            p = store.present(rid, ordinal)
+            store.acknowledge_presentation(rid, ordinal, p["event_id"])
+            store.submit(rid, ordinal, f"sub-{rid}-{ordinal}", f"Answer {ordinal}")
+            store.save_evaluation(
+                rid,
+                ordinal,
+                {
+                    "score": base_score,
+                    "scores": {
+                        k: 2 if base_score == 60.0 else 3
+                        for k in ("relevance", "specificity", "reasoning", "clarity", "reflection")
+                    },
+                    "strength": "Clear",
+                    "improvement": "Add metrics",
+                    "reason": "Relevant",
+                },
+            )
+
+    session = store.create_coaching_session(
+        "example/engineer", "en", "post_interview", run_id=run2, snapshot_hash="sha256:abc"
+    )
+    t1 = store.append_coaching_turn(session["session_id"], "user", "How should I improve?")
+    t2 = store.append_coaching_turn(
+        session["session_id"],
+        "assistant",
+        "Focus on concrete metrics.",
+        ordinal=1,
+        grounded_fact_ids=["fact-01"],
+        source_ids=["research-01"],
+        grounding_status="grounded",
+    )
+    assert t1["turn_index"] == 1 and t2["turn_index"] == 2
+    hydrated = store.get_coaching_session(session["session_id"])
+    assert len(hydrated["turns"]) == 2
+    assert hydrated["turns"][1]["grounded_fact_ids"] == ["fact-01"]
+    assert len(store.list_coaching_sessions(run_id=run2)) == 1
+
+    items = store.upsert_action_items(
+        "example/engineer",
+        "en",
+        [
+            {
+                "title": "Quantify latency",
+                "action_text": "Add verified p99 metrics",
+                "dimension": "specificity",
+            }
+        ],
+        source_run_id=run2,
+        source_session_id=session["session_id"],
+    )
+    assert len(items) == 1 and items[0]["status"] == "open"
+    updated_item = store.update_action_item_status(items[0]["item_id"], "practised")
+    assert updated_item["status"] == "practised"
+
+    progress = store.longitudinal_progress("example/engineer", "en")
+    assert progress["scored_runs"] == 2
+    assert progress["overall_delta"] == 20.0
+    assert progress["dimensions"]["specificity"]["delta"] == 25.0
+
+    closed = store.close_coaching_session(session["session_id"])
+    assert closed["status"] == "closed"
+
+    run_payload = store.get_run(run2)
+    run_payload["role_brief"] = {
+        "requirements_summary": {"match": 3, "partial": 1, "gap": 1, "unknown": 0},
+        "recruiter_concerns": [{"text": "Hardware scale"}],
+    }
+    run_payload["longitudinal_progress"] = progress
+    run_payload["action_items"] = [updated_item]
+    rendered = render_report(run_payload)
+    assert "## Target-Role Alignment" in rendered
+    assert "## Longitudinal Progress Delta" in rendered
+    assert "+20.0" in rendered
+    assert "## Actionable Career-Coach Plan" in rendered
+    assert "Quantify latency" in rendered

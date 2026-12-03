@@ -33,6 +33,15 @@ class Store:
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'"
                 ).fetchone()
                 columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+                if exists and db.execute("PRAGMA user_version").fetchone()[0] < 4:
+                    backup = path.with_name(path.stem + ".pre-v4.sqlite")
+                    reject_links(backup)
+                    if not backup.exists():
+                        private_database(backup)
+                        with sqlite3.connect(backup) as target:
+                            db.backup(target)
+                            if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                                raise ValueError("Pre-migration backup failed integrity validation")
                 if exists and db.execute("PRAGMA user_version").fetchone()[0] < 3:
                     backup = path.with_name(path.stem + ".pre-v3.sqlite")
                     reject_links(backup)
@@ -113,6 +122,47 @@ class Store:
                     CREATE TABLE IF NOT EXISTS recovery_grants (
                         request_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
                         created_at TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS coaching_sessions (
+                        session_id TEXT PRIMARY KEY,
+                        opportunity TEXT NOT NULL,
+                        locale TEXT NOT NULL,
+                        run_id TEXT REFERENCES runs(run_id) ON DELETE CASCADE,
+                        phase TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        adk_session_id TEXT NOT NULL,
+                        snapshot_hash TEXT NOT NULL DEFAULT '',
+                        model_plan_json TEXT NOT NULL DEFAULT '{}',
+                        revision INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS coaching_turns (
+                        turn_id TEXT PRIMARY KEY,
+                        session_id TEXT NOT NULL REFERENCES coaching_sessions(session_id) ON DELETE CASCADE,
+                        turn_index INTEGER NOT NULL,
+                        role TEXT NOT NULL,
+                        ordinal INTEGER,
+                        content TEXT NOT NULL,
+                        grounded_fact_ids_json TEXT NOT NULL DEFAULT '[]',
+                        source_ids_json TEXT NOT NULL DEFAULT '[]',
+                        grounding_status TEXT NOT NULL DEFAULT 'grounded',
+                        payload_json TEXT NOT NULL DEFAULT '{}',
+                        provenance_json TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL,
+                        UNIQUE(session_id, turn_index));
+                    CREATE TABLE IF NOT EXISTS career_action_items (
+                        item_id TEXT PRIMARY KEY,
+                        opportunity TEXT NOT NULL,
+                        locale TEXT NOT NULL,
+                        source_run_id TEXT REFERENCES runs(run_id) ON DELETE SET NULL,
+                        source_session_id TEXT REFERENCES coaching_sessions(session_id) ON DELETE SET NULL,
+                        category TEXT NOT NULL DEFAULT '',
+                        dimension TEXT NOT NULL DEFAULT '',
+                        requirement_id TEXT NOT NULL DEFAULT '',
+                        title TEXT NOT NULL,
+                        action_text TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'open',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL);
                 """
                 )
                 grant_columns = {row[1] for row in db.execute("PRAGMA table_info(recovery_grants)")}
@@ -149,7 +199,16 @@ class Store:
                 db.execute(
                     "CREATE INDEX IF NOT EXISTS runs_opportunity_locale ON runs(opportunity, locale, created_at, run_id)"
                 )
-                db.execute("PRAGMA user_version=3")
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS coaching_sessions_run_idx ON coaching_sessions(run_id, created_at)"
+                )
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS coaching_sessions_opp_idx ON coaching_sessions(opportunity, locale, created_at)"
+                )
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS career_action_items_opp_idx ON career_action_items(opportunity, locale, status)"
+                )
+                db.execute("PRAGMA user_version=4")
 
     @contextmanager
     def connect(self, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
@@ -873,3 +932,456 @@ class Store:
                 "latest": item["scores"][-1],
             }
         return {"opportunity": opportunity, "locale": locale, "runs": run_count, "categories": summary}
+
+    def grant_extra_calls(
+        self, run_id: str, extra: int = 12, *, request_id: str | None = None
+    ) -> dict[str, Any]:
+        if not 1 <= extra <= 24:
+            raise ValueError("Extra call allowance must be between 1 and 24")
+        grant_id = request_id or uuid.uuid4().hex
+        with self.connect() as db:
+            prior = db.execute(
+                "SELECT run_id,kind FROM recovery_grants WHERE request_id=?", (grant_id,)
+            ).fetchone()
+            if prior:
+                if prior[0] != run_id or prior[1] != "allowance":
+                    raise ValueError("Recovery request ID was reused for a different action")
+                row = db.execute("SELECT extra_calls,revision FROM runs WHERE run_id=?", (run_id,)).fetchone()
+                if row is None:
+                    raise KeyError(run_id)
+                return {"run_id": run_id, "extra_calls": int(row[0]), "revision": int(row[1])}
+            row = db.execute(
+                "SELECT revision,extra_calls,report_state FROM runs WHERE run_id=?", (run_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(run_id)
+            if int(row[1]) + extra > 120:
+                raise ValueError("This interview reached the maximum recovery call allowance (120)")
+            if row[2] not in {"incomplete", "interrupted", "retry_wait"}:
+                raise ValueError("Review the paused or draft report before adding extra calls")
+            db.execute(
+                "INSERT INTO recovery_grants(request_id,run_id,created_at,kind) VALUES (?,?,?,?)",
+                (grant_id, run_id, _now(), "allowance"),
+            )
+            db.execute(
+                "UPDATE runs SET extra_calls=extra_calls+?,revision=revision+1 WHERE run_id=?",
+                (extra, run_id),
+            )
+            updated = db.execute("SELECT extra_calls,revision FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        return {"run_id": run_id, "extra_calls": int(updated[0]), "revision": int(updated[1])}
+
+    def _hydrate_session(self, row: sqlite3.Row, turns: list[sqlite3.Row]) -> dict[str, Any]:
+        session = dict(row)
+        session["model_plan"] = json.loads(session.pop("model_plan_json", "{}") or "{}")
+        hydrated_turns: list[dict[str, Any]] = []
+        for turn in turns:
+            item = dict(turn)
+            item["grounded_fact_ids"] = json.loads(item.pop("grounded_fact_ids_json", "[]") or "[]")
+            item["source_ids"] = json.loads(item.pop("source_ids_json", "[]") or "[]")
+            item["payload"] = json.loads(item.pop("payload_json", "{}") or "{}")
+            item["provenance"] = json.loads(item.pop("provenance_json", "{}") or "{}")
+            hydrated_turns.append(item)
+        session["turns"] = hydrated_turns
+        return session
+
+    def create_coaching_session(
+        self,
+        opportunity: str,
+        locale: str,
+        phase: str,
+        *,
+        run_id: str | None = None,
+        adk_session_id: str | None = None,
+        snapshot_hash: str = "",
+        model_plan: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if phase not in {"pre_interview", "mid_interview", "post_interview", "longitudinal"}:
+            raise ValueError("Unknown coaching phase")
+        if locale not in {"en", "ja", "zh-Hant"}:
+            raise ValueError("Unsupported language")
+        session_id = "coach-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+        adk_id = adk_session_id or session_id
+        now = _now()
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO coaching_sessions "
+                "(session_id,opportunity,locale,run_id,phase,status,adk_session_id,snapshot_hash,model_plan_json,revision,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    session_id,
+                    opportunity,
+                    locale,
+                    run_id,
+                    phase,
+                    "active",
+                    adk_id,
+                    snapshot_hash,
+                    json.dumps(model_plan or {}, ensure_ascii=False),
+                    0,
+                    now,
+                    now,
+                ),
+            )
+            row = db.execute("SELECT * FROM coaching_sessions WHERE session_id=?", (session_id,)).fetchone()
+        return self._hydrate_session(row, [])
+
+    def get_coaching_session(self, session_id: str) -> dict[str, Any]:
+        with self.connect(readonly=True) as db:
+            row = db.execute("SELECT * FROM coaching_sessions WHERE session_id=?", (session_id,)).fetchone()
+            if row is None:
+                raise KeyError(session_id)
+            turns = db.execute(
+                "SELECT * FROM coaching_turns WHERE session_id=? ORDER BY turn_index", (session_id,)
+            ).fetchall()
+        return self._hydrate_session(row, turns)
+
+    def list_coaching_sessions(
+        self,
+        *,
+        run_id: str | None = None,
+        opportunity: str | None = None,
+        locale: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if run_id is not None:
+            clauses.append("run_id=?")
+            params.append(run_id)
+        if opportunity is not None:
+            clauses.append("opportunity=?")
+            params.append(opportunity)
+        if locale is not None:
+            clauses.append("locale=?")
+            params.append(locale)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.connect(readonly=True) as db:
+            rows = db.execute(
+                f"SELECT * FROM coaching_sessions {where} ORDER BY updated_at DESC, created_at DESC LIMIT 100",
+                params,
+            ).fetchall()
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                turns = db.execute(
+                    "SELECT * FROM coaching_turns WHERE session_id=? ORDER BY turn_index",
+                    (row["session_id"],),
+                ).fetchall()
+                result.append(self._hydrate_session(row, turns))
+        return result
+
+    def append_coaching_turn(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        *,
+        ordinal: int | None = None,
+        grounded_fact_ids: list[str] | None = None,
+        source_ids: list[str] | None = None,
+        grounding_status: str = "grounded",
+        payload: dict[str, Any] | None = None,
+        provenance: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if role not in {"user", "assistant"}:
+            raise ValueError("Unknown coaching turn role")
+        if not content.strip():
+            raise ValueError("Coaching message cannot be empty")
+        turn_id = "turn-" + uuid.uuid4().hex[:12]
+        now = _now()
+        with self.connect() as db:
+            session = db.execute(
+                "SELECT status FROM coaching_sessions WHERE session_id=?", (session_id,)
+            ).fetchone()
+            if session is None:
+                raise KeyError(session_id)
+            if session["status"] != "active":
+                raise ValueError("Coaching session is closed")
+            next_index = (
+                int(
+                    db.execute(
+                        "SELECT COALESCE(MAX(turn_index), 0) FROM coaching_turns WHERE session_id=?",
+                        (session_id,),
+                    ).fetchone()[0]
+                )
+                + 1
+            )
+            db.execute(
+                "INSERT INTO coaching_turns "
+                "(turn_id,session_id,turn_index,role,ordinal,content,grounded_fact_ids_json,source_ids_json,grounding_status,payload_json,provenance_json,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    turn_id,
+                    session_id,
+                    next_index,
+                    role,
+                    ordinal,
+                    content,
+                    json.dumps(grounded_fact_ids or [], ensure_ascii=False),
+                    json.dumps(source_ids or [], ensure_ascii=False),
+                    grounding_status,
+                    json.dumps(payload or {}, ensure_ascii=False),
+                    json.dumps(provenance or {}, ensure_ascii=False),
+                    now,
+                ),
+            )
+            db.execute(
+                "UPDATE coaching_sessions SET revision=revision+1, updated_at=? WHERE session_id=?",
+                (now, session_id),
+            )
+        return {
+            "turn_id": turn_id,
+            "session_id": session_id,
+            "turn_index": next_index,
+            "role": role,
+            "ordinal": ordinal,
+            "content": content,
+            "grounded_fact_ids": list(grounded_fact_ids or []),
+            "source_ids": list(source_ids or []),
+            "grounding_status": grounding_status,
+            "payload": dict(payload or {}),
+            "provenance": dict(provenance or {}),
+            "created_at": now,
+        }
+
+    def close_coaching_session(self, session_id: str) -> dict[str, Any]:
+        now = _now()
+        with self.connect() as db:
+            updated = db.execute(
+                "UPDATE coaching_sessions SET status='closed', revision=revision+1, updated_at=? WHERE session_id=?",
+                (now, session_id),
+            )
+            if updated.rowcount != 1:
+                raise KeyError(session_id)
+        return self.get_coaching_session(session_id)
+
+    def upsert_action_items(
+        self,
+        opportunity: str,
+        locale: str,
+        items: list[dict[str, Any]],
+        *,
+        source_run_id: str | None = None,
+        source_session_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if not items:
+            return []
+        now = _now()
+        saved: list[dict[str, Any]] = []
+        with self.connect() as db:
+            existing_rows = db.execute(
+                "SELECT * FROM career_action_items WHERE opportunity=? AND locale=?",
+                (opportunity, locale),
+            ).fetchall()
+            by_title = {row["title"].strip().casefold(): dict(row) for row in existing_rows}
+            for raw in items:
+                title = str(raw.get("title") or raw.get("action") or "").strip()[:160]
+                action_text = str(raw.get("action_text") or raw.get("action") or title).strip()[:500]
+                if not title:
+                    continue
+                category = str(raw.get("category") or "")[:64]
+                dimension = str(raw.get("dimension") or "")[:64]
+                requirement_id = str(raw.get("requirement_id") or "")[:64]
+                key = title.casefold()
+                existing = by_title.get(key)
+                if existing:
+                    db.execute(
+                        "UPDATE career_action_items SET action_text=?, category=COALESCE(NULLIF(?, ''), category), "
+                        "dimension=COALESCE(NULLIF(?, ''), dimension), requirement_id=COALESCE(NULLIF(?, ''), requirement_id), "
+                        "updated_at=? WHERE item_id=?",
+                        (action_text, category, dimension, requirement_id, now, existing["item_id"]),
+                    )
+                    row = db.execute(
+                        "SELECT * FROM career_action_items WHERE item_id=?", (existing["item_id"],)
+                    ).fetchone()
+                    saved.append(dict(row))
+                else:
+                    item_id = "act-" + uuid.uuid4().hex[:12]
+                    db.execute(
+                        "INSERT INTO career_action_items "
+                        "(item_id,opportunity,locale,source_run_id,source_session_id,category,dimension,requirement_id,title,action_text,status,created_at,updated_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            item_id,
+                            opportunity,
+                            locale,
+                            source_run_id,
+                            source_session_id,
+                            category,
+                            dimension,
+                            requirement_id,
+                            title,
+                            action_text,
+                            "open",
+                            now,
+                            now,
+                        ),
+                    )
+                    row = db.execute(
+                        "SELECT * FROM career_action_items WHERE item_id=?", (item_id,)
+                    ).fetchone()
+                    record = dict(row)
+                    by_title[key] = record
+                    saved.append(record)
+        return saved
+
+    def list_action_items(
+        self,
+        opportunity: str | None = None,
+        locale: str | None = None,
+        *,
+        status: str | None = None,
+        source_run_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if opportunity is not None:
+            clauses.append("opportunity=?")
+            params.append(opportunity)
+        if locale is not None:
+            clauses.append("locale=?")
+            params.append(locale)
+        if status is not None:
+            clauses.append("status=?")
+            params.append(status)
+        if source_run_id is not None:
+            clauses.append("source_run_id=?")
+            params.append(source_run_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.connect(readonly=True) as db:
+            rows = db.execute(
+                f"SELECT * FROM career_action_items {where} ORDER BY updated_at DESC, created_at DESC LIMIT 200",
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_action_item_status(self, item_id: str, status: str) -> dict[str, Any]:
+        if status not in {"open", "practised", "resolved"}:
+            raise ValueError("Status must be open, practised, or resolved")
+        now = _now()
+        with self.connect() as db:
+            updated = db.execute(
+                "UPDATE career_action_items SET status=?, updated_at=? WHERE item_id=?",
+                (status, now, item_id),
+            )
+            if updated.rowcount != 1:
+                raise KeyError(item_id)
+            row = db.execute("SELECT * FROM career_action_items WHERE item_id=?", (item_id,)).fetchone()
+        return dict(row)
+
+    def longitudinal_progress(self, opportunity: str, locale: str | None = None) -> dict[str, Any]:
+        """Indexed longitudinal trend across runs, rubric dimensions, categories, and open action items."""
+        clauses = ["opportunity=?", "status!='cancelled'"]
+        params: list[Any] = [opportunity]
+        if locale is not None:
+            clauses.append("locale=?")
+            params.append(locale)
+        where = " AND ".join(clauses)
+        with self.connect(readonly=True) as db:
+            runs = db.execute(
+                f"SELECT run_id, locale, status, created_at, questions_json FROM runs WHERE {where} ORDER BY created_at, run_id",
+                params,
+            ).fetchall()
+            eval_rows = db.execute(
+                f"SELECT r.run_id, e.ordinal, e.payload_json, a.skipped "
+                f"FROM runs r "
+                f"JOIN evaluations e ON e.run_id=r.run_id "
+                f"JOIN answers a ON a.run_id=e.run_id AND a.ordinal=e.ordinal "
+                f"WHERE {where} ORDER BY r.created_at, r.run_id, e.ordinal",
+                params,
+            ).fetchall()
+            action_clauses = ["opportunity=?", "status='open'"]
+            action_params: list[Any] = [opportunity]
+            if locale is not None:
+                action_clauses.append("locale=?")
+                action_params.append(locale)
+            action_rows = db.execute(
+                f"SELECT * FROM career_action_items WHERE {' AND '.join(action_clauses)} ORDER BY updated_at DESC LIMIT 50",
+                action_params,
+            ).fetchall()
+
+        evals_by_run: dict[str, list[sqlite3.Row]] = {}
+        for row in eval_rows:
+            evals_by_run.setdefault(row["run_id"], []).append(row)
+
+        run_trend: list[dict[str, Any]] = []
+        cat_history: dict[str, list[float]] = {}
+        cat_skipped: dict[str, int] = {}
+        dim_history: dict[str, list[float]] = {}
+
+        for run in runs:
+            rid = run["run_id"]
+            questions = json.loads(run["questions_json"])
+            run_scores: list[float] = []
+            run_skipped = 0
+            per_run_cats: dict[str, list[float]] = {}
+            per_run_dims: dict[str, list[float]] = {}
+            for erow in evals_by_run.get(rid, []):
+                payload = json.loads(erow["payload_json"])
+                if "score" not in payload:
+                    continue
+                score = float(payload["score"])
+                run_scores.append(score)
+                skipped = int(erow["skipped"])
+                run_skipped += skipped
+                cat = questions[int(erow["ordinal"]) - 1]["category"]
+                per_run_cats.setdefault(cat, []).append(score)
+                cat_skipped[cat] = cat_skipped.get(cat, 0) + skipped
+                for dim, val in (payload.get("scores") or {}).items():
+                    if type(val) is int and 0 <= val <= 4:
+                        per_run_dims.setdefault(dim, []).append(val * 25.0)
+            for cat, vals in per_run_cats.items():
+                cat_history.setdefault(cat, []).append(round(sum(vals) / len(vals), 1))
+            for dim, vals in per_run_dims.items():
+                dim_history.setdefault(dim, []).append(round(sum(vals) / len(vals), 1))
+            if run_scores:
+                run_trend.append(
+                    {
+                        "run_id": rid,
+                        "created_at": run["created_at"],
+                        "locale": run["locale"],
+                        "overall": round(sum(run_scores) / len(run_scores), 1),
+                        "assessed": len(run_scores),
+                        "skipped": run_skipped,
+                    }
+                )
+
+        categories: dict[str, dict[str, Any]] = {}
+        for cat, series in cat_history.items():
+            categories[cat] = {
+                "average": round(sum(series) / len(series), 1),
+                "latest": series[-1],
+                "delta": round(series[-1] - series[-2], 1) if len(series) >= 2 else None,
+                "runs": len(series),
+                "skipped": cat_skipped.get(cat, 0),
+            }
+        dimensions: dict[str, dict[str, Any]] = {}
+        for dim, series in dim_history.items():
+            dimensions[dim] = {
+                "average": round(sum(series) / len(series), 1),
+                "latest": series[-1],
+                "delta": round(series[-1] - series[-2], 1) if len(series) >= 2 else None,
+                "runs": len(series),
+            }
+
+        overall_delta = (
+            round(run_trend[-1]["overall"] - run_trend[-2]["overall"], 1) if len(run_trend) >= 2 else None
+        )
+        weakest_dimensions = [
+            dim for dim, _ in sorted(dimensions.items(), key=lambda pair: pair[1]["latest"])[:2]
+        ]
+        weakest_categories = [
+            cat for cat, _ in sorted(categories.items(), key=lambda pair: pair[1]["latest"])[:2]
+        ]
+        return {
+            "opportunity": opportunity,
+            "locale": locale,
+            "total_runs": len(runs),
+            "scored_runs": len(run_trend),
+            "latest_overall": run_trend[-1]["overall"] if run_trend else None,
+            "overall_delta": overall_delta,
+            "run_trend": run_trend,
+            "dimensions": dimensions,
+            "categories": categories,
+            "weakest_dimensions": weakest_dimensions,
+            "weakest_categories": weakest_categories,
+            "open_action_items": [dict(r) for r in action_rows],
+        }

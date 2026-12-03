@@ -92,8 +92,11 @@ def export_state(settings: Settings, destination: Path) -> Path:
                 with sqlite3.connect(source) as db, sqlite3.connect(copy) as target:
                     db.backup(target)
                 payloads[f"state/{name}"] = copy.read_bytes()
-            with store.connect() as db:
+            with store.connect(readonly=True) as db:
                 runs = db.execute("SELECT run_id, opportunity FROM runs ORDER BY run_id").fetchall()
+                coaching_sessions = db.execute(
+                    "SELECT session_id, opportunity, locale, run_id, phase FROM coaching_sessions ORDER BY created_at"
+                ).fetchall()
             for row in runs:
                 folder = wiki.simulation_dir(row["opportunity"], row["run_id"])
                 if not folder.is_dir():
@@ -108,9 +111,10 @@ def export_state(settings: Settings, destination: Path) -> Path:
                             file.read_bytes()
                         )
             manifest = {
-                "format": 1,
+                "format": 2,
                 "files": {name: _hash(data) for name, data in payloads.items()},
                 "runs": [dict(row) for row in runs],
+                "coaching_sessions": [dict(row) for row in coaching_sessions],
             }
             private_directory(destination.parent)
             temp = destination.with_name(destination.name + ".partial")
@@ -144,7 +148,7 @@ def import_state(settings: Settings, archive_path: Path) -> None:
             manifest = json.loads(_read_zip_bounded(archive, "manifest.json", max_bytes=_MAX_MANIFEST_BYTES))
             expected = manifest.get("files")
             if (
-                manifest.get("format") != 1
+                manifest.get("format") not in {1, 2}
                 or not isinstance(expected, dict)
                 or set(entries) != set(expected) | {"manifest.json"}
             ):
@@ -252,6 +256,11 @@ def delete_run(settings: Settings, run_id: str) -> None:
         for item in folder.rglob("*") if folder.exists() else []:
             reject_links(item)
         with store.connect() as db:
+            coach_rows = db.execute(
+                "SELECT adk_session_id FROM coaching_sessions WHERE run_id=?", (run_id,)
+            ).fetchall()
+            coach_adk_ids = [str(r[0]) for r in coach_rows if r[0]]
+            db.execute("DELETE FROM career_action_items WHERE source_run_id=?", (run_id,))
             db.execute("DELETE FROM runs WHERE run_id=?", (run_id,))
             db.execute(
                 "DELETE FROM concept_versions WHERE version_id NOT IN (SELECT version_id FROM presentations)"
@@ -268,13 +277,13 @@ def delete_run(settings: Settings, run_id: str) -> None:
 
             service = InterviewFlow(settings)._service()
             try:
-                session = await service.get_session(
-                    app_name="interview_simulator", user_id="local", session_id=run_id
-                )
-                if session is not None:
-                    await service.delete_session(
-                        app_name="interview_simulator", user_id="local", session_id=run_id
-                    )
+                for app_name, sid in [
+                    ("interview_simulator", run_id),
+                    *[("interview_simulator_coach", cid) for cid in coach_adk_ids],
+                ]:
+                    session = await service.get_session(app_name=app_name, user_id="local", session_id=sid)
+                    if session is not None:
+                        await service.delete_session(app_name=app_name, user_id="local", session_id=sid)
             finally:
                 await service.db_engine.dispose()
 
@@ -310,6 +319,9 @@ def clear_history(settings: Settings) -> dict:
         with store.connect() as db:
             db.execute("PRAGMA secure_delete=ON")
             for table in (
+                "coaching_turns",
+                "career_action_items",
+                "coaching_sessions",
                 "recovery_grants",
                 "tasks",
                 "assessment_revisions",

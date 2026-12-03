@@ -161,3 +161,78 @@ def test_import_state_validates_adk_db_integrity_and_rolls_back_on_error(monkeyp
     target3.mkdir()
     with pytest.raises(ValueError, match="too large"):
         import_state(Settings(target3, target3 / "InterviewWiki", target3 / ".simulator"), archive)
+
+
+def test_portability_v2_roundtrip_v1_compat_and_coaching_cleanup(monkeypatch, tmp_path):
+    import json
+
+    from interview_simulator.portability import clear_history
+
+    monkeypatch.setattr("interview_simulator.portability.WikiAdapter", lambda path: FakeWiki(path.parent))
+    source = tmp_path / "source"
+    source.mkdir()
+    engine = make_engine(source)
+
+    async def prepare():
+        state = await engine.start("example/engineer", "en")
+        engine.store.acknowledge_presentation(state["run_id"], 1, state["question"]["event_id"])
+        await engine.submit(state["run_id"], 1, "I built a test service", "one")
+        return state["run_id"]
+
+    run_id = asyncio.run(prepare())
+    # Add coaching session, turn, action item, and evidence-followups.md
+    sess = engine.store.create_coaching_session("example/engineer", "en", "post_interview", run_id=run_id)
+    engine.store.append_coaching_turn(sess["session_id"], "user", "Review my answer")
+    engine.store.upsert_action_items(
+        "example/engineer",
+        "en",
+        [{"title": "Practice STAR", "action_text": "Tighten result framing"}],
+        source_run_id=run_id,
+        source_session_id=sess["session_id"],
+    )
+    sim_dir = FakeWiki(source).simulation_dir("example/engineer", run_id)
+    (sim_dir / "evidence-followups.md").write_text("# Evidence Follow-ups\n", encoding="utf-8")
+
+    archive_v2 = tmp_path / "backup-v2.zip"
+    export_state(engine.settings, archive_v2)
+    with zipfile.ZipFile(archive_v2) as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+        assert manifest["format"] == 2
+        assert len(manifest["coaching_sessions"]) == 1
+        assert any(name.endswith("evidence-followups.md") for name in manifest["files"])
+
+    # Restore v2 archive cleanly
+    target_v2 = tmp_path / "target_v2"
+    target_v2.mkdir()
+    target_settings = Settings(target_v2, target_v2 / "InterviewWiki", target_v2 / ".simulator")
+    import_state(target_settings, archive_v2)
+    restored = make_engine(target_v2)
+    assert len(restored.store.list_coaching_sessions(run_id=run_id)) == 1
+    assert len(restored.store.list_action_items(source_run_id=run_id)) == 1
+    assert (
+        FakeWiki(target_v2).simulation_dir("example/engineer", run_id) / "evidence-followups.md"
+    ).is_file()
+
+    # delete_run cleans up coaching sessions and action items
+    delete_run(target_settings, run_id)
+    assert restored.store.list_coaching_sessions(run_id=run_id) == []
+    assert restored.store.list_action_items(source_run_id=run_id) == []
+
+    # Backward compatibility: format=1 archive still imports cleanly
+    archive_v1 = tmp_path / "backup-v1.zip"
+    with zipfile.ZipFile(archive_v2, "r") as zin, zipfile.ZipFile(archive_v1, "w") as zout:
+        m = json.loads(zin.read("manifest.json"))
+        m["format"] = 1
+        m.pop("coaching_sessions", None)
+        for item in zin.namelist():
+            if item != "manifest.json":
+                zout.writestr(item, zin.read(item))
+        zout.writestr("manifest.json", json.dumps(m, sort_keys=True))
+
+    target_v1 = tmp_path / "target_v1"
+    target_v1.mkdir()
+    v1_settings = Settings(target_v1, target_v1 / "InterviewWiki", target_v1 / ".simulator")
+    import_state(v1_settings, archive_v1)
+    assert make_engine(target_v1).store.get_run(run_id)["run_id"] == run_id
+    clear_history(v1_settings)
+    assert make_engine(target_v1).store.list_coaching_sessions() == []

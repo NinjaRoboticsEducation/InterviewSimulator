@@ -287,3 +287,103 @@ def test_opportunity_brief_endpoint_returns_pii_free_brief_and_handles_errors(mo
 
     invalid = client.get("/api/opportunities/bad slug/role/brief")
     assert invalid.status_code == 400
+
+
+def test_phase3_progress_coaching_action_items_and_grant_calls_routes(monkeypatch, tmp_path):
+    from test_interview_flow import make_engine
+    from test_refinement import answered
+
+    isolated = make_engine(tmp_path)
+    run_id = answered(isolated.store, isolated.wiki.snapshot("example/engineer"))
+    isolated.store.lock_scoring(run_id)
+    isolated.store.report_state(run_id, "incomplete")
+
+    # Wire deterministic stubs for engine coaching orchestration methods.
+    async def start_session(**kwargs):
+        return isolated.store.create_coaching_session(
+            kwargs.get("opportunity") or "example/engineer",
+            kwargs.get("locale") or "en",
+            kwargs.get("phase") or "post_interview",
+            run_id=kwargs.get("run_id"),
+        )
+
+    async def send_turn(session_id, message, *, ordinal=None, cloud_consent=False):
+        isolated.store.append_coaching_turn(session_id, "user", message, ordinal=ordinal)
+        reply = isolated.store.append_coaching_turn(
+            session_id,
+            "assistant",
+            "Grounded coaching advice.",
+            ordinal=ordinal,
+            grounded_fact_ids=["fact-abc"],
+        )
+        return {"session_id": session_id, "turn": reply, "reply": reply["content"]}
+
+    def get_run_coaching(rid):
+        isolated.store.get_run(rid)
+        sessions = isolated.store.list_coaching_sessions(run_id=rid)
+        return {
+            "sessions": sessions,
+            "active_session": sessions[0] if sessions else None,
+            "action_items": isolated.store.list_action_items(source_run_id=rid),
+        }
+
+    monkeypatch.setattr(isolated, "start_coaching_session", start_session, raising=False)
+    monkeypatch.setattr(isolated, "send_coaching_turn", send_turn, raising=False)
+    monkeypatch.setattr(isolated, "get_run_coaching", get_run_coaching, raising=False)
+
+    client = TestClient(
+        webapp.create_app(isolated),
+        base_url="http://127.0.0.1",
+        headers={"X-Interview-Token": webapp.REQUEST_TOKEN},
+    )
+
+    # Progress route
+    prog = client.get("/api/opportunities/example/engineer/progress?locale=en")
+    assert prog.status_code == 200
+    assert prog.json()["total_runs"] == 1
+
+    # Grant +12 calls route
+    granted = client.post(f"/api/runs/{run_id}/report/grant-calls", json={"extra": 12})
+    assert granted.status_code == 200
+    assert granted.json()["extra_calls"] == 12
+
+    # Run coaching routes
+    started = client.post(f"/api/runs/{run_id}/coach/start", json={"phase": "post_interview"})
+    assert started.status_code == 200
+    session_id = started.json()["session_id"]
+
+    turn = client.post(
+        f"/api/runs/{run_id}/coach/turns",
+        json={"session_id": session_id, "message": "How do I strengthen Q1?", "ordinal": 1},
+    )
+    assert turn.status_code == 200
+    assert turn.json()["reply"] == "Grounded coaching advice."
+
+    fetched = client.get(f"/api/runs/{run_id}/coach")
+    assert fetched.status_code == 200
+    assert len(fetched.json()["sessions"]) == 1
+
+    stopped = client.post(f"/api/runs/{run_id}/coach/stop")
+    assert stopped.status_code == 200 and stopped.json()["stopped"] is False
+
+    # Standalone coaching session routes
+    standalone = client.post(
+        "/api/coaching/sessions",
+        json={"opportunity": "example/engineer", "locale": "en", "phase": "pre_interview"},
+    )
+    assert standalone.status_code == 200
+    sid2 = standalone.json()["session_id"]
+    turn2 = client.post(f"/api/coaching/sessions/{sid2}/turns", json={"message": "Top recruiter concerns?"})
+    assert turn2.status_code == 200
+    closed = client.post(f"/api/coaching/sessions/{sid2}/close")
+    assert closed.status_code == 200 and closed.json()["status"] == "closed"
+
+    # Action item status PATCH route
+    item = isolated.store.upsert_action_items(
+        "example/engineer",
+        "en",
+        [{"title": "Rehearse STAR", "action_text": "Tighten result"}],
+        source_run_id=run_id,
+    )[0]
+    patched = client.patch(f"/api/coaching/action-items/{item['item_id']}", json={"status": "resolved"})
+    assert patched.status_code == 200 and patched.json()["status"] == "resolved"

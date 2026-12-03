@@ -1,6 +1,6 @@
 let run=null, recorder=null, chunks=[], stream=null, submitting=false, pendingSubmission=null, answerMode='text', rawTranscript=null;
 let reviewCursor=null; const drafts=new Map(), opportunityLabels=new Map(), readyOpportunities=new Set();
-let currentBrief=null, briefRequestSeq=0;
+let currentBrief=null, currentProgress=null, briefRequestSeq=0, preCoachSessionId=null, coachBusy=false;
 const el=id=>document.getElementById(id), w=(key,args={})=>window.workspaceText?.(key,args)||key;
 const setStatusState=(node,state)=>{if(!node?.setAttribute)return;if(state)node.setAttribute('data-state',state);else node.removeAttribute('data-state');};
 const msg=(s,isError=false)=>{const statusEl=el('status');statusEl.textContent=s;setStatusState(statusEl,isError?'error':null);};
@@ -119,10 +119,25 @@ function renderRoleBrief(brief){
   if(swotWrap)swotWrap.hidden=!swotItems.length;
   card.hidden=false;
 }
+function renderRoleProgress(progress){
+  const elProg=el('role-brief-progress');
+  if(!elProg)return;
+  if(!progress||typeof progress!=='object'){elProg.hidden=true;elProg.textContent='';return;}
+  const runs=Number(progress.runs_completed??progress.completed_runs??progress.run_count??(Array.isArray(progress.runs)?progress.runs.length:0));
+  if(!runs||runs<=0){elProg.hidden=true;elProg.textContent='';return;}
+  const score=progress.latest_score??progress.latest_overall??progress.average_score;
+  const delta=progress.score_delta??progress.delta;
+  const deltaText=typeof delta==='number'&&delta!==0?` (${delta>0?'+':''}${delta.toFixed(1)})`:'';
+  elProg.textContent=typeof score==='number'?w('Past completed runs: {runs} · Latest score: {score}/100',{runs,score:score.toFixed(1)})+deltaText:w('Past completed runs: {runs}',{runs});
+  elProg.hidden=false;
+}
 async function loadRoleBrief(){
   const ref=el('job')?.value||'';
+  preCoachSessionId=null;
+  if(el('pre-coach-panel'))el('pre-coach-panel').hidden=true;
+  if(el('pre-coach-transcript'))el('pre-coach-transcript').replaceChildren();
   if(!ref||!readyOpportunities.has(ref)||!ref.includes('/')){
-    currentBrief=null;if(el('role-brief'))el('role-brief').hidden=true;return;
+    currentBrief=null;currentProgress=null;if(el('role-brief'))el('role-brief').hidden=true;renderRoleProgress(null);return;
   }
   const seq=++briefRequestSeq;
   const [company,opp]=ref.split('/',2);
@@ -132,6 +147,14 @@ async function loadRoleBrief(){
     currentBrief=brief;renderRoleBrief(brief);
   }catch{
     if(seq===briefRequestSeq){currentBrief=null;if(el('role-brief'))el('role-brief').hidden=true;}
+    return;
+  }
+  try{
+    const progress=await api(`/api/opportunities/${encodeURIComponent(company)}/${encodeURIComponent(opp)}/progress?locale=${encodeURIComponent(el('locale')?.value||'en')}`);
+    if(seq!==briefRequestSeq)return;
+    currentProgress=progress;renderRoleProgress(progress);
+  }catch{
+    if(seq===briefRequestSeq){currentProgress=null;renderRoleProgress(null);}
   }
 }
 async function jobs(){
@@ -286,7 +309,7 @@ async function pollReport(runId){
   if(run?.run_id!==runId)return;
   run.report_state=v.report_state;run.assessment_version=v.assessment_version;
   if(v.status==='running'){if(el('report-progress'))el('report-progress').textContent=w('{scored}/10 scored · {examples}/10 examples ready',{scored:v.assessed,examples:v.examples_ready||0});if(el('stop-report'))el('stop-report').hidden=false;busy=true;controls();msg(`${tr('progress')}: ${v.processed}/10 ${tr('processed')}, ${v.assessed}/10 ${tr('scored')}.`);pollTimer=setTimeout(()=>pollReport(runId).catch(e=>{busy=false;controls();msg(e.message,true);}),2000);}
-  else{busy=false;controls();if(el('stop-report'))el('stop-report').hidden=true;if(v.status==='done'){const failNote=failureText(v.failure);if(el('report-progress'))el('report-progress').textContent=w('{scored}/10 scored · {examples}/10 examples ready',{scored:v.assessed,examples:v.examples_ready||0})+' · '+w(v.report_state==='complete'?'Final report':'Draft report')+(failNote?' · '+failNote:'');el('report').innerHTML=v.html||'';if(!v.html)el('report').textContent=v.report;for(const [id,name] of [['download-md','Markdown'],['download-html','HTML']])el(id).textContent=w(v.report_state==='complete'?'Download {format}':'Download draft {format}',{format:name});goScreen('report-screen');msg(tr('saved')+': '+v.path);await updateHistory();await savedRuns();}else msg(v.error||tr('retry'),true);}
+  else{busy=false;controls();if(el('stop-report'))el('stop-report').hidden=true;if(v.status==='done'){const failNote=failureText(v.failure);if(el('report-progress'))el('report-progress').textContent=w('{scored}/10 scored · {examples}/10 examples ready',{scored:v.assessed,examples:v.examples_ready||0})+' · '+w(v.report_state==='complete'?'Final report':'Draft report')+(failNote?' · '+failNote:'');if(el('grant-calls'))el('grant-calls').hidden=!(v.report_state!=='complete'&&v.failure?.code==='CALL_BUDGET');el('report').innerHTML=v.html||'';if(!v.html)el('report').textContent=v.report;for(const [id,name] of [['download-md','Markdown'],['download-html','HTML']])el(id).textContent=w(v.report_state==='complete'?'Download {format}':'Download draft {format}',{format:name});goScreen('report-screen');msg(tr('saved')+': '+v.path);await updateHistory();await savedRuns();await loadRunCoaching(runId);}else msg(v.error||tr('retry'),true);}
 }
 el('evaluate').onclick=async()=>{
   if(busy||!run)return;busy=true;controls();msg(tr('starting'));const runId=run.run_id;
@@ -357,8 +380,18 @@ async function reviewAnswers(force=false){
   for(const answer of history.answers){const row=document.createElement('div');row.className='review-row';
     const content=document.createElement('div'),title=document.createElement('strong'),text=document.createElement('p');
     title.textContent=`${answer.ordinal}. ${history.questions[answer.ordinal-1].text}`;text.textContent=answer.skipped?w('[Skipped]'):answer.text;
-    content.append(title,text);row.append(content);const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent=editable?w('Review / edit'):w('View answer');
-    button.onclick=()=>visitQuestion(answer.ordinal);row.append(button);el('review-list').append(row);}
+    const inlineFeedback=document.createElement('div');inlineFeedback.className='coach-inline-feedback';inlineFeedback.hidden=true;
+    content.append(title,text,inlineFeedback);row.append(content);
+    const rowActions=document.createElement('div');rowActions.className='review-row-actions';
+    const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent=editable?w('Review / edit'):w('View answer');
+    button.onclick=()=>visitQuestion(answer.ordinal);rowActions.append(button);
+    const coachBtn=document.createElement('button');coachBtn.type='button';coachBtn.className='secondary';coachBtn.textContent=w('Ask Coach to Review Draft');
+    coachBtn.onclick=async()=>{if(coachBusy||!run)return;coachBusy=true;coachBtn.disabled=true;try{
+      const prompt=w('Review my draft answer for question {n} and suggest grounded improvements.',{n:answer.ordinal});
+      const res=await api(`/api/runs/${run.run_id}/coach/turns`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phase:'mid_interview',ordinal:answer.ordinal,message:prompt})});
+      inlineFeedback.replaceChildren(buildCoachTurnNode('',res));inlineFeedback.hidden=false;
+    }catch(e){if(e.name!=='AbortError')msg(e.message,true);}finally{coachBusy=false;coachBtn.disabled=false;}};
+    rowActions.append(coachBtn);row.append(rowActions);el('review-list').append(row);}
   el('review-title')?.focus?.({preventScroll:true});
 }
 async function visitQuestion(ordinal){
@@ -389,10 +422,179 @@ wire('restart-run',async()=>{if(busy||!run)return;if(!(await confirmAction(w('St
     resetSession();await savedRuns();goScreen('job-screen');}catch(e){if(e.name!=='AbortError')msg(e.message,true);}});
 wire('practice-again',async()=>{if(busy)return;resetSession();await savedRuns();goScreen('job-screen');});
 wire('retry-report',()=>el('evaluate').onclick());
+wire('grant-calls',async()=>{
+  if(busy||!run)return;
+  if(!(await confirmAction(w('Allow 12 additional task attempts? Cloud requests may be billed.'))))return;
+  busy=true;controls();
+  try{
+    await api(`/api/runs/${run.run_id}/report/grant-calls`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({extra:12})});
+    if(el('grant-calls'))el('grant-calls').hidden=true;
+    busy=false;controls();
+    await el('evaluate').onclick();
+  }catch(e){busy=false;controls();if(e.name!=='AbortError')msg(e.message,true);}
+});
 wire('stop-report',async()=>{if(!run)return;try{await api(`/api/runs/${run.run_id}/report/stop`,{method:'POST'});clearTimeout(pollTimer);busy=false;controls();el('stop-report').hidden=true;msg(w('Stopped. Scores stay saved and answers remain locked; you can resume the report.'));}catch(e){if(e.name!=='AbortError')msg(e.message,true);}});
 async function downloadReport(format){if(!run)return;try{const result=await response(`/api/runs/${run.run_id}/report/download?format=${format}`);
   const url=URL.createObjectURL(await result.blob()),link=document.createElement('a');link.href=url;link.download=`interview-report${run.report_state==='complete'?'':'-draft'}.${format}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){if(e.name!=='AbortError')msg(e.message,true);}}
 wire('download-md',()=>downloadReport('md'));wire('download-html',()=>downloadReport('html'));wire('print-report',()=>window.print());
+
+function extractCoachTurn(data){
+  if(!data||typeof data!=='object')return {reply:'',confirmed_facts:[],company_sources:[],suggested_framing:[],unverified_gaps:[],action_items:[]};
+  const src=(data.turn&&typeof data.turn==='object')?data.turn:(data.response&&typeof data.response==='object')?data.response:data;
+  const payload=(src.structured&&typeof src.structured==='object')?src.structured:src;
+  return {
+    reply:String(payload.reply??src.reply??src.content??src.text??'').trim(),
+    confirmed_facts:Array.isArray(payload.confirmed_facts)?payload.confirmed_facts:[],
+    company_sources:Array.isArray(payload.company_sources)?payload.company_sources:[],
+    suggested_framing:Array.isArray(payload.suggested_framing)?payload.suggested_framing:[],
+    unverified_gaps:Array.isArray(payload.unverified_gaps)?payload.unverified_gaps:[],
+    action_items:Array.isArray(data.action_items)?data.action_items:(Array.isArray(payload.action_items)?payload.action_items:[]),
+    grounding_status:payload.grounding_status||src.grounding_status||'verified'
+  };
+}
+function buildCoachTurnNode(userText,data){
+  const turn=extractCoachTurn(data);
+  const box=document.createElement('article');box.className='coach-turn';
+  if(userText){const u=document.createElement('p');u.className='coach-turn-user';u.textContent=userText;box.append(u);}
+  const r=document.createElement('p');r.className='coach-turn-reply';r.textContent=turn.reply;box.append(r);
+  const hasFacts=turn.confirmed_facts.length>0||turn.company_sources.length>0;
+  const hasFraming=turn.suggested_framing.length>0||turn.unverified_gaps.length>0;
+  if(hasFacts||hasFraming){
+    const grid=document.createElement('div');grid.className='coach-grounding-grid';
+    const left=document.createElement('div');left.className='coach-grounding-col';
+    const lh=document.createElement('h4');lh.textContent=w('Confirmed profile facts');left.append(lh);
+    const lu=document.createElement('ul');
+    for(const fact of turn.confirmed_facts){
+      const li=document.createElement('li');
+      const fid=typeof fact==='string'?fact:(fact.fact_id||'');
+      const stmt=typeof fact==='string'?'':(fact.statement||'');
+      if(fid){const code=document.createElement('code');code.textContent=fid;li.append(code,stmt?' — '+stmt:'');}
+      else li.textContent=stmt;
+      lu.append(li);
+    }
+    for(const src of turn.company_sources){
+      const li=document.createElement('li');
+      const sid=typeof src==='string'?src:(src.source_id||'');
+      const ex=typeof src==='string'?'':(src.excerpt||'');
+      if(sid){const code=document.createElement('code');code.textContent=sid;li.append(code,ex?' — '+ex:'');}
+      else li.textContent=ex;
+      lu.append(li);
+    }
+    left.append(lu);grid.append(left);
+    const right=document.createElement('div');right.className='coach-grounding-col';
+    const rh=document.createElement('h4');rh.textContent=w('Suggested framing & unverified gaps');right.append(rh);
+    const ru=document.createElement('ul');
+    for(const item of turn.suggested_framing){const li=document.createElement('li');li.textContent=briefItemText(item);ru.append(li);}
+    for(const gap of turn.unverified_gaps){
+      const li=document.createElement('li');
+      const badge=document.createElement('span');badge.className='unverified-badge';badge.textContent='unverified-in-personalwiki';
+      li.append(badge,document.createTextNode?document.createTextNode(briefItemText(gap)):briefItemText(gap));
+      ru.append(li);
+    }
+    right.append(ru);grid.append(right);
+    box.append(grid);
+  }
+  return box;
+}
+function renderActionPlan(items){
+  const list=el('action-plan-list');
+  if(!list)return;
+  list.replaceChildren();
+  const rows=Array.isArray(items)?items:[];
+  if(!rows.length){
+    const empty=document.createElement('p');empty.className='muted';empty.textContent=w('No action items yet. Ask the career coach to build your next practice plan.');
+    list.append(empty);return;
+  }
+  for(const item of rows){
+    const row=document.createElement('div');row.className='action-item-row';
+    const textWrap=document.createElement('div');textWrap.className='action-item-text';
+    const title=document.createElement('strong');title.textContent=item.title||item.action_text||'';
+    textWrap.append(title);
+    if(item.action_text&&item.action_text!==item.title){const desc=document.createElement('p');desc.className='muted';desc.textContent=item.action_text;textWrap.append(desc);}
+    row.append(textWrap);
+    const itemId=item.id??item.item_id;
+    const select=document.createElement('select');select.setAttribute?.('aria-label',title.textContent||'Action status');
+    for(const st of ['open','practised','resolved']){const opt=document.createElement('option');opt.value=st;opt.textContent=w(st);select.append(opt);}
+    select.value=item.status||'open';
+    select.onchange=async()=>{
+      if(itemId===undefined||itemId===null)return;
+      select.disabled=true;
+      try{await api(`/api/coaching/action-items/${encodeURIComponent(itemId)}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:select.value})});msg(w('Action item updated.'));}
+      catch(e){if(e.name!=='AbortError')msg(e.message,true);}
+      finally{select.disabled=false;}
+    };
+    row.append(select);list.append(row);
+  }
+}
+async function loadRunCoaching(runId){
+  const panel=el('coach-panel');
+  if(!panel)return;
+  panel.hidden=false;
+  if(el('coach-status'))el('coach-status').textContent=w('Coach ready');
+  if(el('coach-transcript'))el('coach-transcript').replaceChildren();
+  try{
+    const data=await api(`/api/runs/${runId}/coach`);
+    if(run?.run_id!==runId)return;
+    const turns=Array.isArray(data.turns)?data.turns:[];
+    for(const t of turns){
+      if(t.role==='user')continue;
+      el('coach-transcript')?.append(buildCoachTurnNode(t.user_message||'',t));
+    }
+    renderActionPlan(data.action_items||[]);
+  }catch{
+    renderActionPlan([]);
+  }
+}
+async function sendRunCoachTurn(message,phase='post_interview'){
+  const text=(message||'').trim();
+  if(!text||!run||coachBusy)return;
+  coachBusy=true;
+  if(el('coach-send'))el('coach-send').disabled=true;
+  if(el('coach-stop'))el('coach-stop').hidden=false;
+  if(el('coach-status'))el('coach-status').textContent=w('Coach is thinking…');
+  try{
+    const res=await api(`/api/runs/${run.run_id}/coach/turns`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phase,message:text})});
+    el('coach-transcript')?.append(buildCoachTurnNode(text,res));
+    const parsed=extractCoachTurn(res);
+    if(parsed.action_items.length)renderActionPlan(parsed.action_items);
+    if(el('coach-input'))el('coach-input').value='';
+    if(el('coach-status'))el('coach-status').textContent=w('Coach ready');
+  }catch(e){if(e.name!=='AbortError')msg(e.message,true);if(el('coach-status'))el('coach-status').textContent=w('Coach ready');}
+  finally{coachBusy=false;if(el('coach-send'))el('coach-send').disabled=false;if(el('coach-stop'))el('coach-stop').hidden=true;}
+}
+wire('coach-send',()=>sendRunCoachTurn(el('coach-input')?.value));
+wire('coach-quick-lowest',()=>sendRunCoachTurn(w('Improve lowest-scoring topic')));
+wire('coach-quick-skipped',()=>sendRunCoachTurn(w('Coach skipped questions')));
+wire('coach-quick-concerns',()=>sendRunCoachTurn(w('Address recruiter concerns')));
+wire('coach-stop',async()=>{if(!run)return;try{await api(`/api/runs/${run.run_id}/coach/stop`,{method:'POST'});}catch(e){if(e.name!=='AbortError')msg(e.message,true);}});
+wire('pre-coach-btn',async()=>{
+  const panel=el('pre-coach-panel');if(!panel)return;
+  if(!panel.hidden){panel.hidden=true;return;}
+  const opp=el('job')?.value;if(!opp)return;
+  panel.hidden=false;
+  if(!preCoachSessionId){
+    try{
+      const created=await api('/api/coaching/sessions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({opportunity:opp,locale:el('locale')?.value||'en',phase:'pre_interview'})});
+      preCoachSessionId=created.session_id||created.id||created.session?.session_id||null;
+    }catch(e){if(e.name!=='AbortError')msg(e.message,true);}
+  }
+});
+wire('pre-coach-send',async()=>{
+  const text=(el('pre-coach-input')?.value||'').trim();
+  if(!text||coachBusy)return;
+  coachBusy=true;if(el('pre-coach-send'))el('pre-coach-send').disabled=true;
+  try{
+    if(!preCoachSessionId&&el('job')?.value){
+      const created=await api('/api/coaching/sessions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({opportunity:el('job').value,locale:el('locale')?.value||'en',phase:'pre_interview'})});
+      preCoachSessionId=created.session_id||created.id||created.session?.session_id||null;
+    }
+    if(!preCoachSessionId)return;
+    const res=await api(`/api/coaching/sessions/${encodeURIComponent(preCoachSessionId)}/turns`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text})});
+    el('pre-coach-transcript')?.append(buildCoachTurnNode(text,res));
+    if(el('pre-coach-input'))el('pre-coach-input').value='';
+  }catch(e){if(e.name!=='AbortError')msg(e.message,true);}
+  finally{coachBusy=false;if(el('pre-coach-send'))el('pre-coach-send').disabled=false;}
+});
 
 function failureText(failure,rawDetail=''){
   if(!failure)return '';
@@ -427,8 +629,10 @@ function resetSession(){
   run=null;reviewCursor=null;drafts.clear();pendingSubmission=null;preparationRequest=null;preparing=false;window.interviewUiLocale=null;
   answerMode='text';rawTranscript=null;chunks=[];submitting=false;acknowledged=false;busy=false;
   el('answer').value='';el('answer').readOnly=false;el('report').textContent='';el('question').textContent='';
-  for(const id of ['save-state','progress','report-progress','run-label'])if(el(id))el(id).textContent='';
-  for(const id of ['answer-review','stop-report','ceremony','stop','retry-preparation','baseline-preparation'])if(el(id))el(id).hidden=true;
+  for(const id of ['save-state','progress','report-progress','run-label','coach-status'])if(el(id))el(id).textContent='';
+  for(const id of ['answer-review','stop-report','grant-calls','coach-panel','coach-stop','ceremony','stop','retry-preparation','baseline-preparation'])if(el(id))el(id).hidden=true;
+  if(el('coach-transcript'))el('coach-transcript').replaceChildren();
+  if(el('action-plan-list'))el('action-plan-list').replaceChildren();
   controls();
 }
 async function savedRuns(){

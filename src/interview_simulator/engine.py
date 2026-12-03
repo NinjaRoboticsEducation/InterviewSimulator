@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .adk_runtime import InterviewFlow, LocalAdk
-from .coaching import CONTRACT_VERSION, evidence_packet, has_example
+from .coaching import CONTRACT_VERSION, evidence_packet, has_example, role_strategy_brief
 from .config import Settings
 from .coordination import serialized
 from .errors import safe_failure
@@ -162,6 +162,148 @@ class InterviewEngine:
             run_id=run_id,
             ordinal=ordinal,
         )
+
+    def start_coaching_session(
+        self,
+        *,
+        opportunity: str | None = None,
+        locale: str = "en",
+        phase: str = "post_interview",
+        run_id: str | None = None,
+        cloud_consent: bool = False,
+    ) -> dict[str, Any]:
+        """Create a persistent SQLite v4 coaching session for a run or opportunity."""
+        if run_id is not None:
+            run = self.store.get_run(run_id)
+            opp = run["opportunity"]
+            active_locale = run.get("locale", locale)
+            snapshot = run["snapshot"]
+        elif opportunity is not None:
+            opp = opportunity
+            active_locale = locale
+            snapshot = self.wiki.snapshot(opportunity)
+        else:
+            raise ValueError("Provide either run_id or opportunity to start a coaching session")
+        plan = self.providers.plan if hasattr(self, "providers") else ModelPlan()
+        if plan.coaching.is_cloud and not cloud_consent:
+            raise ValueError("Confirm cloud text processing before starting cloud coaching.")
+        snapshot_hash = hashlib.sha256(
+            json.dumps(snapshot.get("hashes", {}), sort_keys=True).encode()
+        ).hexdigest()
+        session = self.store.create_coaching_session(
+            opp,
+            active_locale,
+            phase,
+            run_id=run_id,
+            snapshot_hash=snapshot_hash,
+            model_plan=plan.model_dump(),
+        )
+        return {
+            **session,
+            "brief": role_strategy_brief(snapshot),
+            "action_items": self.store.list_action_items(opp, active_locale),
+        }
+
+    async def send_coaching_turn(
+        self,
+        session_id: str,
+        message: str,
+        *,
+        ordinal: int | None = None,
+        phase: str | None = None,
+        custom_model: Any | None = None,
+    ) -> dict[str, Any]:
+        """Execute one grounded Career Coach turn, persist turns/action items, and write followups."""
+        session = self.store.get_coaching_session(session_id)
+        if session.get("status") != "active":
+            raise ValueError("Coaching session is closed")
+        run_id = session.get("run_id")
+        if run_id:
+            snapshot = self.store.get_run(run_id)["snapshot"]
+        else:
+            snapshot = self.wiki.snapshot(session["opportunity"])
+        active_phase = phase or session["phase"]
+        self.store.append_coaching_turn(session_id, "user", message.strip(), ordinal=ordinal)
+        reply = await self.coach.turn(
+            session_id,
+            message,
+            snapshot=snapshot,
+            phase=active_phase,
+            locale=session["locale"],
+            run_id=run_id,
+            ordinal=ordinal,
+            custom_model=custom_model,
+        )
+        fact_ids = [
+            f["fact_id"] for f in reply.get("confirmed_facts", []) if isinstance(f, dict) and f.get("fact_id")
+        ]
+        source_ids = [
+            s["source_id"]
+            for s in reply.get("company_sources", [])
+            if isinstance(s, dict) and s.get("source_id")
+        ]
+        assistant_turn = self.store.append_coaching_turn(
+            session_id,
+            "assistant",
+            reply["reply"],
+            ordinal=ordinal,
+            grounded_fact_ids=fact_ids,
+            source_ids=source_ids,
+            grounding_status=reply["grounding_status"],
+            payload=reply,
+            provenance=reply.get("provenance"),
+        )
+        if reply.get("action_items"):
+            self.store.upsert_action_items(
+                session["opportunity"],
+                session["locale"],
+                reply["action_items"],
+                source_run_id=run_id,
+                source_session_id=session_id,
+            )
+        brief = role_strategy_brief(snapshot)
+        unverified_gaps = reply.get("unverified_gaps") or []
+        confirmation_claims = brief.get("confirmation_required_claims") or []
+        if run_id and (unverified_gaps or confirmation_claims):
+            sim_dir = self.wiki.simulation_dir(session["opportunity"], run_id)
+            write_evidence_followups(
+                sim_dir,
+                run_id,
+                session["opportunity"],
+                unverified_items=unverified_gaps,
+                confirmation_claims=confirmation_claims,
+            )
+        return {
+            **reply,
+            "session_id": session_id,
+            "turn": assistant_turn,
+            "action_items": self.store.list_action_items(session["opportunity"], session["locale"]),
+        }
+
+    def get_run_coaching(self, run_id: str) -> dict[str, Any]:
+        """Return persisted coaching sessions, turns, action items, brief, and longitudinal progress."""
+        run = self.store.get_run(run_id)
+        sessions = self.store.list_coaching_sessions(run_id=run_id)
+        latest = self.store.get_coaching_session(sessions[0]["session_id"]) if sessions else None
+        return {
+            "run_id": run_id,
+            "opportunity": run["opportunity"],
+            "locale": run["locale"],
+            "session": latest,
+            "sessions": sessions,
+            "action_items": self.store.list_action_items(run["opportunity"], run["locale"]),
+            "progress": self.store.longitudinal_progress(run["opportunity"], run["locale"]),
+            "brief": role_strategy_brief(run["snapshot"]),
+        }
+
+    def close_coaching_session(self, session_id: str) -> dict[str, Any]:
+        return self.store.close_coaching_session(session_id)
+
+    def grant_report_calls(
+        self, run_id: str, extra: int = 12, *, request_id: str | None = None
+    ) -> dict[str, Any]:
+        """Grant additional call-budget attempts for a paused draft report in-app."""
+        return self.store.grant_extra_calls(run_id, extra, request_id=request_id)
 
     @serialized("_start_lock")
     async def start(

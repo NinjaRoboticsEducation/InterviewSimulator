@@ -102,13 +102,16 @@ async def lifespan(application: FastAPI):
             yield
         finally:
             await model_checks.close()
-            tasks = list(report_tasks.values()) + list(preparation_tasks.values())
+            tasks = (
+                list(report_tasks.values()) + list(preparation_tasks.values()) + list(coaching_tasks.values())
+            )
             for task in tasks:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             report_tasks.clear()
             preparation_tasks.clear()
+            coaching_tasks.clear()
             providers = getattr(active, "providers", None)
             if providers is not None:
                 providers.credentials.clear_memory()
@@ -119,6 +122,7 @@ engine: Any = _LazyEngine()
 speech = Speech()
 report_tasks: dict[str, asyncio.Task[Path]] = {}
 preparation_tasks: dict[str, asyncio.Task] = {}
+coaching_tasks: dict[str, asyncio.Task] = {}
 model_checks = ModelChecks()
 
 
@@ -158,6 +162,41 @@ class EditRequest(BaseModel):
 
 class RevisionRequest(BaseModel):
     revision: int = Field(ge=0)
+
+
+class CoachStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    phase: Literal["pre_interview", "mid_interview", "post_interview", "longitudinal"] = "post_interview"
+    cloud_consent: bool = False
+
+
+class CoachingSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    opportunity: str = Field(min_length=3, max_length=200)
+    locale: Literal["en", "ja", "zh-Hant"] = "en"
+    phase: Literal["pre_interview", "mid_interview", "post_interview", "longitudinal"] = "pre_interview"
+    run_id: str | None = Field(default=None, max_length=128)
+    cloud_consent: bool = False
+
+
+class CoachTurnRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    message: str = Field(min_length=1, max_length=4000)
+    phase: Literal["pre_interview", "mid_interview", "post_interview", "longitudinal"] | None = None
+    ordinal: int | None = Field(default=None, ge=1, le=10)
+    session_id: str | None = Field(default=None, max_length=128)
+    cloud_consent: bool = False
+
+
+class ActionItemStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["open", "practised", "resolved"]
+
+
+class GrantCallsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    extra: int = Field(default=12, ge=1, le=24)
+    request_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{32,36}$")
 
 
 async def invalid_request(_request, _error):
@@ -435,6 +474,181 @@ def opportunity_brief(company: str, opp: str):
     except (FileNotFoundError, KeyError) as exc:
         raise HTTPException(404, "Opportunity not found") from exc
     except (ValueError, InterviewWikiError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/api/opportunities/{company}/{opp}/progress")
+def opportunity_progress(company: str, opp: str, locale: str | None = None):
+    reference = f"{company}/{opp}"
+    try:
+        parse_ref(reference)
+        if locale is not None and locale not in {"en", "ja", "zh-Hant"}:
+            raise ValueError("Unsupported language")
+        return _active_engine().store.longitudinal_progress(reference, locale)
+    except (ValueError, InterviewWikiError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/api/runs/{run_id}/report/grant-calls")
+def grant_report_calls(run_id: str, request: GrantCallsRequest | None = None):
+    active = _active_engine()
+    extra = request.extra if request else 12
+    req_id = request.request_id if request else None
+    try:
+        if hasattr(active, "grant_report_calls"):
+            return active.grant_report_calls(run_id, extra=extra, request_id=req_id)
+        return active.store.grant_extra_calls(run_id, extra=extra, request_id=req_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Interview not found") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/api/runs/{run_id}/coach/start")
+async def start_run_coach(run_id: str, request: CoachStartRequest | None = None):
+    active = _active_engine()
+    phase = request.phase if request else "post_interview"
+    consent = request.cloud_consent if request else False
+    try:
+        return await active.start_coaching_session(run_id=run_id, phase=phase, cloud_consent=consent)
+    except KeyError as exc:
+        raise HTTPException(404, "Interview not found") from exc
+    except (ValueError, FileNotFoundError, InterviewWikiError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/api/runs/{run_id}/coach")
+def get_run_coach(run_id: str):
+    active = _active_engine()
+    try:
+        return active.get_run_coaching(run_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Interview not found") from exc
+
+
+@router.post("/api/runs/{run_id}/coach/turns")
+async def post_run_coach_turn(run_id: str, request: CoachTurnRequest):
+    active = _active_engine()
+    key = f"run:{run_id}"
+    existing = coaching_tasks.get(key)
+    if existing and not existing.done():
+        raise HTTPException(409, "A coaching response is already running for this interview")
+
+    async def _run_turn() -> dict[str, Any]:
+        session_id = request.session_id
+        if not session_id:
+            session = await active.start_coaching_session(
+                run_id=run_id,
+                phase=request.phase or "post_interview",
+                cloud_consent=request.cloud_consent,
+            )
+            session_id = session["session_id"]
+        return await active.send_coaching_turn(
+            session_id,
+            request.message,
+            ordinal=request.ordinal,
+            cloud_consent=request.cloud_consent,
+        )
+
+    task = asyncio.create_task(_run_turn())
+    coaching_tasks[key] = task
+    try:
+        return await task
+    except asyncio.CancelledError:
+        return JSONResponse(
+            {"detail": "Coaching turn stopped.", "failure": safe_failure(asyncio.CancelledError())}, 409
+        )
+    except KeyError as exc:
+        raise HTTPException(404, "Coaching session or interview not found") from exc
+    except (ValueError, FileNotFoundError, InterviewWikiError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        if coaching_tasks.get(key) is task:
+            coaching_tasks.pop(key, None)
+
+
+@router.post("/api/runs/{run_id}/coach/stop")
+async def stop_run_coach(run_id: str):
+    key = f"run:{run_id}"
+    task = coaching_tasks.get(key)
+    if not task or task.done():
+        return {"stopped": False}
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    coaching_tasks.pop(key, None)
+    return {"stopped": True}
+
+
+@router.post("/api/coaching/sessions")
+async def create_coaching_session_route(request: CoachingSessionRequest):
+    active = _active_engine()
+    try:
+        parse_ref(request.opportunity)
+        return await active.start_coaching_session(
+            opportunity=request.opportunity,
+            locale=request.locale,
+            phase=request.phase,
+            run_id=request.run_id,
+            cloud_consent=request.cloud_consent,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, "Opportunity or interview not found") from exc
+    except (ValueError, FileNotFoundError, InterviewWikiError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/api/coaching/sessions/{session_id}/turns")
+async def post_coaching_session_turn(session_id: str, request: CoachTurnRequest):
+    active = _active_engine()
+    key = f"session:{session_id}"
+    existing = coaching_tasks.get(key)
+    if existing and not existing.done():
+        raise HTTPException(409, "A coaching response is already running for this session")
+    task = asyncio.create_task(
+        active.send_coaching_turn(
+            session_id,
+            request.message,
+            ordinal=request.ordinal,
+            cloud_consent=request.cloud_consent,
+        )
+    )
+    coaching_tasks[key] = task
+    try:
+        return await task
+    except asyncio.CancelledError:
+        return JSONResponse(
+            {"detail": "Coaching turn stopped.", "failure": safe_failure(asyncio.CancelledError())}, 409
+        )
+    except KeyError as exc:
+        raise HTTPException(404, "Coaching session not found") from exc
+    except (ValueError, FileNotFoundError, InterviewWikiError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        if coaching_tasks.get(key) is task:
+            coaching_tasks.pop(key, None)
+
+
+@router.post("/api/coaching/sessions/{session_id}/close")
+async def close_coaching_session_route(session_id: str):
+    key = f"session:{session_id}"
+    task = coaching_tasks.get(key)
+    if task and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        coaching_tasks.pop(key, None)
+    try:
+        return _active_engine().store.close_coaching_session(session_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Coaching session not found") from exc
+
+
+@router.patch("/api/coaching/action-items/{item_id}")
+def patch_action_item_status(item_id: str, request: ActionItemStatusRequest):
+    try:
+        return _active_engine().store.update_action_item_status(item_id, request.status)
+    except KeyError as exc:
+        raise HTTPException(404, "Action item not found") from exc
+    except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
 

@@ -439,6 +439,76 @@ def render_report(run: dict[str, Any]) -> str:
             lines.extend([f"**{example}:** {coaching_unavailable}", ""])
     if run.get("summary"):
         lines.extend(["", f"## {overall}", "", _safe(run["summary"])])
+
+    role_brief = run.get("role_brief")
+    if isinstance(role_brief, dict):
+        align_heading = {
+            "en": "Target-Role Alignment",
+            "ja": "対象ポジション適合度",
+            "zh-Hant": "目標職位契合度",
+        }[locale]
+        req_counts = role_brief.get("requirements_summary") or {}
+        lines.extend(
+            [
+                "",
+                f"## {align_heading}",
+                "",
+                (
+                    f"- Match: {int(req_counts.get('match', 0))} | Partial: {int(req_counts.get('partial', 0))} "
+                    f"| Gap: {int(req_counts.get('gap', 0))} | Unknown: {int(req_counts.get('unknown', 0))}"
+                ),
+            ]
+        )
+        concerns = role_brief.get("recruiter_concerns") or []
+        for concern in concerns[:4]:
+            text = concern.get("text", "") if isinstance(concern, dict) else str(concern)
+            if text:
+                lines.append(f"- {_safe(text)}")
+
+    progress = run.get("longitudinal_progress")
+    if isinstance(progress, dict) and int(progress.get("scored_runs", 0)) >= 2:
+        delta_heading = {
+            "en": "Longitudinal Progress Delta",
+            "ja": "複数回の進捗変化",
+            "zh-Hant": "跨次練習進度變化",
+        }[locale]
+        delta_val = progress.get("overall_delta")
+        sign = "+" if isinstance(delta_val, (int, float)) and delta_val > 0 else ""
+        delta_str = f"{sign}{delta_val:.1f}" if isinstance(delta_val, (int, float)) else "0.0"
+        lines.extend(
+            [
+                "",
+                f"## {delta_heading}",
+                "",
+                f"- Scored runs: {progress['scored_runs']} | Latest overall: {progress.get('latest_overall', '—')}/100 ({delta_str})",
+            ]
+        )
+        for dim, stat in (progress.get("dimensions") or {}).items():
+            d_delta = stat.get("delta")
+            d_sign = "+" if isinstance(d_delta, (int, float)) and d_delta > 0 else ""
+            d_str = f" ({d_sign}{d_delta:.1f})" if isinstance(d_delta, (int, float)) else ""
+            dim_name = detail["dimension_names"].get(dim, dim)
+            lines.append(f"- {_safe(dim_name)}: {stat['latest']:.1f}/100{d_str}")
+
+    action_items = run.get("action_items")
+    if isinstance(action_items, list) and action_items:
+        plan_heading = {
+            "en": "Actionable Career-Coach Plan",
+            "ja": "キャリアコーチ行動計画",
+            "zh-Hant": "職涯教練行動計畫",
+        }[locale]
+        lines.extend(["", f"## {plan_heading}", ""])
+        for item in action_items[:12]:
+            if not isinstance(item, dict):
+                continue
+            status_mark = "x" if item.get("status") == "resolved" else " "
+            title_text = _safe(item.get("title", ""))
+            action_text = _safe(item.get("action_text", ""))
+            if action_text and action_text != title_text:
+                lines.append(f"- [{status_mark}] **{title_text}**: {action_text}")
+            elif title_text:
+                lines.append(f"- [{status_mark}] **{title_text}**")
+
     if examples < 10 or not complete or run.get("report_state") not in {None, "complete"}:
         notice = {
             "en": f"DRAFT — {len(scored)}/10 scored; {examples}/10 validated examples ready. Resume missing work before this report is final.",

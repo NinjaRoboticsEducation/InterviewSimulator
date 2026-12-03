@@ -98,16 +98,58 @@ vm.runInContext(fs.readFileSync('src/interview_simulator/static/app.js','utf8'),
    swot:{strengths:['Deep ADK runtime experience'],weaknesses:['Limited hardware fleet ops'],opportunities:['Lead AI platform rollout'],threats:['Aggressive hiring timeline']},
    confirmation_required_claims:[{claim_id:'c1'},{claim_id:'c2'}]
   })};
+  if(path.startsWith('/api/opportunities/acme-robotics/staff-ai-engineer/progress'))return {ok:true,json:async()=>({runs_completed:3,latest_score:84.5,score_delta:5.0})};
   return {ok:true,json:async()=>({})};
  };
  await vm.runInContext('jobs()',setupCtx);
  assert.equal(setupCalls.includes('/api/opportunities/acme-robotics/staff-ai-engineer/brief'),true,'ready opportunity must fetch /brief');
  assert.equal(setupEl('role-brief').hidden,false,'role-brief card must be visible when brief loads');
+ assert.match(setupEl('role-brief-progress').textContent,/Past completed runs: 3 · Latest score: 84\.5\/100 \(\+5\.0\)/);
+ assert.equal(setupEl('role-brief-progress').hidden,false);
  assert.deepEqual(setupEl('role-brief-pills').children.map(n=>n.textContent),['Match: 6','Partial: 3','Gap: 1','Unknown: 2']);
  assert.equal(setupEl('role-brief-claims').textContent,'2 claims need confirmation');
  assert.equal(setupEl('role-brief-claims').hidden,false);
  assert.deepEqual(setupEl('role-brief-concerns').children.map(n=>n.textContent),['Production latency SLO ownership','Cross-team architecture alignment']);
  assert.equal(setupEl('role-brief-swot').children[0].textContent,'Strength: Deep ADK runtime experience');
  assert.equal(setupEl('role-brief-swot').children.length,4);
- console.log('Navigation lock, frozen language, non-JSON server error, unmasked provider errors, failureText spacing, local auto-detection, Ollama guard and Role Strategy Brief passed');
+ // Phase 3: Coaching turn, unverified badge, action-item toggle, and Grant +12 calls
+ const coachCalls=[];
+ setupCtx.window.confirm=()=>true;
+ setupCtx.fetch=async(path,options={})=>{
+  coachCalls.push({path,method:options.method||'GET',body:options.body?JSON.parse(options.body):null});
+  if(path==='/api/runs/run-coach/report/status')return {ok:true,json:async()=>({status:'done',assessed:8,examples_ready:0,report_state:'draft',path:'/tmp/r.md',report:'draft',failure:{code:'CALL_BUDGET'}})};
+  if(path==='/api/runs/run-coach/coach')return {ok:true,json:async()=>({turns:[],action_items:[]})};
+  if(path==='/api/runs/run-coach/coach/turns')return {ok:true,json:async()=>({
+   reply:'Anchor your answer on confirmed system latency work.',
+   confirmed_facts:[{fact_id:'fact-01',statement:'Cut p99 latency by 40%.'}],
+   suggested_framing:['Start with the user impact before architecture.'],
+   unverified_gaps:['Claimed 99.999% SLA not in PersonalWiki (unverified-in-personalwiki)'],
+   action_items:[{id:42,title:'Practice SLO story',action_text:'Rehearse STAR story with confirmed metrics',status:'open'}]
+  })};
+  if(path==='/api/coaching/action-items/42')return {ok:true,json:async()=>({id:42,status:'practised'})};
+  if(path==='/api/runs/run-coach/report/grant-calls')return {ok:true,json:async()=>({granted:12,max_calls:60})};
+  if(path==='/api/runs/run-coach/report/start')return {ok:true,json:async()=>({started:true})};
+  if(path==='/api/runs/run-coach')return {ok:true,json:async()=>({run_id:'run-coach',status:'answered',revision:2,locale:'en',report_state:'running'})};
+  if(path==='/api/runs')return {ok:true,json:async()=>({runs:[]})};
+  return {ok:true,json:async()=>({runs:0})};
+ };
+ vm.runInContext("run={run_id:'run-coach',question:null,locale:'en',status:'answered',revision:1};busy=false;",setupCtx);
+ await vm.runInContext("pollReport('run-coach')",setupCtx);
+ assert.equal(setupEl('coach-panel').hidden,false,'coach-panel must show after report loads');
+ assert.equal(setupEl('grant-calls').hidden,false,'grant-calls must show on CALL_BUDGET pause');
+ setupEl('coach-input').value='How do I improve my lowest topic?';
+ await setupEl('coach-send').onclick();
+ assert.equal(coachCalls.some(c=>c.path==='/api/runs/run-coach/coach/turns'&&c.method==='POST'),true);
+ assert.equal(setupEl('coach-transcript').children.length,1,'coach turn must render in transcript');
+ const collectText=node=>typeof node==='string'?node:(node?.textContent||'')+(node?.children?node.children.map(collectText).join(' '):'');
+ const turnText=collectText(setupEl('coach-transcript').children[0]);
+ assert.match(turnText,/fact-01/);assert.match(turnText,/unverified-in-personalwiki/);
+ assert.equal(setupEl('action-plan-list').children.length,1,'action item must render in checklist');
+ const actionSelect=setupEl('action-plan-list').children[0].children.find(c=>c.tagName==='select');
+ actionSelect.value='practised';
+ await actionSelect.onchange();
+ assert.equal(coachCalls.some(c=>c.path==='/api/coaching/action-items/42'&&c.method==='PATCH'&&c.body?.status==='practised'),true,'action item toggle must PATCH status');
+ await setupEl('grant-calls').onclick();
+ assert.equal(coachCalls.some(c=>c.path==='/api/runs/run-coach/report/grant-calls'&&c.method==='POST'&&c.body?.extra===12),true,'grant-calls must POST +12 calls');
+ console.log('Navigation lock, frozen language, non-JSON server error, unmasked provider errors, failureText spacing, local auto-detection, Ollama guard, Role Strategy Brief, Career Coach, Action Plan and Call-Grant passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
