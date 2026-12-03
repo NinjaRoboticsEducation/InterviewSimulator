@@ -31,9 +31,7 @@ def _confirmed_non_sensitive_facts(snapshot: dict[str, Any]) -> list[dict[str, A
     return [
         fact
         for fact in raw_facts
-        if isinstance(fact, dict)
-        and fact.get("confidence") == "confirmed"
-        and fact.get("sensitive") is False
+        if isinstance(fact, dict) and fact.get("confidence") == "confirmed" and fact.get("sensitive") is False
     ]
 
 
@@ -119,9 +117,7 @@ def build_coach_toolset(
         """Return SWOT, recruiter concerns, preparation strategy, gaps, and linked resume block IDs."""
         match_analysis = inputs.get("match_analysis") or {}
         req_list = (inputs.get("requirements") or {}).get("requirements", [])
-        req_by_id = {
-            str(item.get("requirement_id", "")): item for item in req_list if isinstance(item, dict)
-        }
+        req_by_id = {str(item.get("requirement_id", "")): item for item in req_list if isinstance(item, dict)}
         matches = [item for item in match_analysis.get("matches", []) if isinstance(item, dict)]
 
         counts = {"match": 0, "partial": 0, "gap": 0, "unknown": 0}
@@ -189,9 +185,7 @@ def build_coach_toolset(
     def get_company_research(topic: str = "") -> dict[str, Any]:
         """Return grounded company research excerpts with source_id provenance tags."""
         sources = [
-            item
-            for item in (inputs.get("research") or {}).get("sources", [])
-            if isinstance(item, dict)
+            item for item in (inputs.get("research") or {}).get("sources", []) if isinstance(item, dict)
         ]
         topic_terms = lexical_tokens(topic) if topic.strip() else set()
         norm_topic = topic.strip().casefold()
@@ -243,9 +237,7 @@ def build_coach_toolset(
             for plan in (inputs.get("answer_plans") or {}).get("questions", [])
             if isinstance(plan, dict) and plan.get("question_id")
         }
-        answers_by_ord = {
-            int(ans["ordinal"]): ans for ans in run.get("answers", []) if isinstance(ans, dict)
-        }
+        answers_by_ord = {int(ans["ordinal"]): ans for ans in run.get("answers", []) if isinstance(ans, dict)}
         evaluations = run.get("evaluations") or {}
 
         items: list[dict[str, Any]] = []

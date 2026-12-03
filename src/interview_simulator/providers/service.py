@@ -529,7 +529,12 @@ class ProviderService:
                 task == "summary" and not plan.generate_summary
             ):
                 continue
-            if task == "localization" and locale == "en" and not plan.generate_questions and plan.localization is None:
+            if (
+                task == "localization"
+                and locale == "en"
+                and not plan.generate_questions
+                and plan.localization is None
+            ):
                 continue
             binding = (plan.localization or plan.questions) if task == "localization" else getattr(plan, task)
             if binding.provider == "local":
@@ -664,7 +669,9 @@ class ProviderService:
                 )
                 raw = parse_json_object(loc_text)
                 validate_text(
-                    raw.get("text"), locale, "I supported 2 team projects, not led them. What did I contribute?"
+                    raw.get("text"),
+                    locale,
+                    "I supported 2 team projects, not led them. What did I contribute?",
                 )
                 checked()
             schema = {

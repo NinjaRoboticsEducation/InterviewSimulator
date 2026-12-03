@@ -61,9 +61,7 @@ class Settings:
         url = validate_local_model_url(os.environ.get("INTERVIEW_SIMULATOR_MODEL_URL", cls.model_url))
         state_value = os.environ.get("INTERVIEW_SIMULATOR_STATE_DIR", "").strip()
         state_root = (
-            (project / Path(state_value).expanduser()).resolve()
-            if state_value
-            else project / ".simulator"
+            (project / Path(state_value).expanduser()).resolve() if state_value else project / ".simulator"
         )
         model_value = os.environ.get("INTERVIEW_SIMULATOR_GGUF")
         return cls(

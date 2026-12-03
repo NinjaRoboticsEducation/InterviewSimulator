@@ -222,7 +222,13 @@ def test_coach_tools_enforce_privacy_and_read_only_access(tmp_path):
                     }
                 ],
                 "swot": {
-                    "strengths": [{"text": "Latency tuning", "fact_ids": ["fact-python-ok"], "requirement_ids": ["req-scale"]}],
+                    "strengths": [
+                        {
+                            "text": "Latency tuning",
+                            "fact_ids": ["fact-python-ok"],
+                            "requirement_ids": ["req-scale"],
+                        }
+                    ],
                     "weaknesses": [],
                     "opportunities": [],
                     "threats": [],
@@ -231,7 +237,11 @@ def test_coach_tools_enforce_privacy_and_read_only_access(tmp_path):
                     {"text": "Multi-region scale depth", "fact_ids": [], "requirement_ids": ["req-scale"]}
                 ],
                 "preparation_strategy": [
-                    {"text": "Prepare STAR story for p99 latency", "fact_ids": ["fact-python-ok"], "requirement_ids": ["req-scale"]}
+                    {
+                        "text": "Prepare STAR story for p99 latency",
+                        "fact_ids": ["fact-python-ok"],
+                        "requirement_ids": ["req-scale"],
+                    }
                 ],
             },
             "research": {
@@ -265,7 +275,9 @@ def test_coach_tools_enforce_privacy_and_read_only_access(tmp_path):
             "resume_content": {
                 "locales": {
                     "en": {
-                        "self_introduction": [{"block_id": "intro-1", "text": "Python engineer", "fact_ids": ["fact-python-ok"]}]
+                        "self_introduction": [
+                            {"block_id": "intro-1", "text": "Python engineer", "fact_ids": ["fact-python-ok"]}
+                        ]
                     }
                 }
             },
@@ -286,9 +298,7 @@ def test_coach_tools_enforce_privacy_and_read_only_access(tmp_path):
 
     async def setup_run() -> str:
         started = await practice.start("example/engineer", "en")
-        practice.store.acknowledge_presentation(
-            started["run_id"], 1, started["question"]["event_id"]
-        )
+        practice.store.acknowledge_presentation(started["run_id"], 1, started["question"]["event_id"])
         await practice.submit(started["run_id"], 1, "I reduced p99 latency by 30%.", "sub-1")
         return started["run_id"]
 
@@ -296,7 +306,9 @@ def test_coach_tools_enforce_privacy_and_read_only_access(tmp_path):
     tools = build_coach_tools(snapshot, store=practice.store, opportunity="example/engineer", run_id=run_id)
     assert tuple(fn.__name__ for fn in tools) == COACH_TOOL_NAMES
 
-    toolset = build_coach_toolset(snapshot, store=practice.store, opportunity="example/engineer", run_id=run_id)
+    toolset = build_coach_toolset(
+        snapshot, store=practice.store, opportunity="example/engineer", run_id=run_id
+    )
 
     # 1. get_candidate_facts: excludes sensitive & unconfirmed, supports CJK bigrams
     en_facts = toolset.call("get_candidate_facts", {"query": "Python"})
@@ -307,7 +319,9 @@ def test_coach_tools_enforce_privacy_and_read_only_access(tmp_path):
     assert [f["fact_id"] for f in ja_facts["facts"]] == ["fact-ja-cjk"]
 
     # Requesting a sensitive/unconfirmed fact_id explicitly must still return empty
-    blocked = toolset.call("get_candidate_facts", {"fact_ids": ["fact-sensitive-leak", "fact-unconfirmed-draft"]})
+    blocked = toolset.call(
+        "get_candidate_facts", {"fact_ids": ["fact-sensitive-leak", "fact-unconfirmed-draft"]}
+    )
     assert blocked["facts"] == []
 
     # 2. get_role_gaps_and_swot

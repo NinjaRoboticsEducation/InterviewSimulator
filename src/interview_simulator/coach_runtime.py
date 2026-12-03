@@ -205,7 +205,9 @@ def verify_coach_response(raw_response: str | dict[str, Any], snapshot: dict[str
             )
 
     deduped_gaps = list(dict.fromkeys(unverified_gaps))
-    grounding_status = "flagged_unverified" if (flagged or any(UNVERIFIED_TAG in g for g in deduped_gaps)) else "verified"
+    grounding_status = (
+        "flagged_unverified" if (flagged or any(UNVERIFIED_TAG in g for g in deduped_gaps)) else "verified"
+    )
 
     return {
         "reply": reply,
@@ -519,6 +521,10 @@ class CoachRuntime:
             "session_id": session_id,
             "adk_session_id": adk_session_id,
             "compacted": compacted,
-            **(cloud_model.metadata if cloud_model else {"provider": active_binding.provider, "model": active_binding.model}),
+            **(
+                cloud_model.metadata
+                if cloud_model
+                else {"provider": active_binding.provider, "model": active_binding.model}
+            ),
         }
         return verified

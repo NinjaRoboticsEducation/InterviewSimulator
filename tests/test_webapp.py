@@ -298,15 +298,6 @@ def test_phase3_progress_coaching_action_items_and_grant_calls_routes(monkeypatc
     isolated.store.lock_scoring(run_id)
     isolated.store.report_state(run_id, "incomplete")
 
-    # Wire deterministic stubs for engine coaching orchestration methods.
-    async def start_session(**kwargs):
-        return isolated.store.create_coaching_session(
-            kwargs.get("opportunity") or "example/engineer",
-            kwargs.get("locale") or "en",
-            kwargs.get("phase") or "post_interview",
-            run_id=kwargs.get("run_id"),
-        )
-
     async def send_turn(session_id, message, *, ordinal=None, cloud_consent=False):
         isolated.store.append_coaching_turn(session_id, "user", message, ordinal=ordinal)
         reply = isolated.store.append_coaching_turn(
@@ -318,18 +309,7 @@ def test_phase3_progress_coaching_action_items_and_grant_calls_routes(monkeypatc
         )
         return {"session_id": session_id, "turn": reply, "reply": reply["content"]}
 
-    def get_run_coaching(rid):
-        isolated.store.get_run(rid)
-        sessions = isolated.store.list_coaching_sessions(run_id=rid)
-        return {
-            "sessions": sessions,
-            "active_session": sessions[0] if sessions else None,
-            "action_items": isolated.store.list_action_items(source_run_id=rid),
-        }
-
-    monkeypatch.setattr(isolated, "start_coaching_session", start_session, raising=False)
     monkeypatch.setattr(isolated, "send_coaching_turn", send_turn, raising=False)
-    monkeypatch.setattr(isolated, "get_run_coaching", get_run_coaching, raising=False)
 
     client = TestClient(
         webapp.create_app(isolated),

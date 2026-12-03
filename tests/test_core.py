@@ -320,16 +320,30 @@ def test_localization_thousands_commas_cjk_man_and_answer_spans_def18_risk18():
 
 def test_phase1_multi_requirement_distribution_and_multilingual_answer_plans(tmp_path, snapshot):
     snapshot["inputs"]["requirements"]["requirements"] = [
-        {"requirement_id": "req-crit-gap", "statement": "Design distributed ML systems", "priority": "critical"},
+        {
+            "requirement_id": "req-crit-gap",
+            "statement": "Design distributed ML systems",
+            "priority": "critical",
+        },
         {"requirement_id": "req-high-gap", "statement": "Lead cross-functional launches", "priority": "high"},
         {"requirement_id": "req-high-match", "statement": "Python delivery", "priority": "high"},
         {"requirement_id": "req-med-unknown", "statement": "Optimize cloud costs", "priority": "medium"},
     ]
     snapshot["inputs"]["match_analysis"] = {
         "matches": [
-            {"requirement_id": "req-crit-gap", "status": "gap", "fact_ids": [], "analysis": "No direct proof"},
+            {
+                "requirement_id": "req-crit-gap",
+                "status": "gap",
+                "fact_ids": [],
+                "analysis": "No direct proof",
+            },
             {"requirement_id": "req-high-gap", "status": "gap", "fact_ids": [], "analysis": "Needs framing"},
-            {"requirement_id": "req-high-match", "status": "match", "fact_ids": ["fact-abc"], "analysis": "Strong"},
+            {
+                "requirement_id": "req-high-match",
+                "status": "match",
+                "fact_ids": ["fact-abc"],
+                "analysis": "Strong",
+            },
             {"requirement_id": "req-med-unknown", "status": "unknown", "fact_ids": [], "analysis": "Unclear"},
         ]
     }
@@ -399,16 +413,36 @@ def test_phase1_role_strategy_brief_v1_and_v2_and_evidence_followups(tmp_path, s
                     }
                 ],
                 "swot": {
-                    "strengths": [{"text": "Strong Python testing discipline", "fact_ids": ["fact-abc"], "requirement_ids": []}],
-                    "weaknesses": [{"text": "Limited production scale metrics", "fact_ids": [], "requirement_ids": ["req-abc"]}],
+                    "strengths": [
+                        {
+                            "text": "Strong Python testing discipline",
+                            "fact_ids": ["fact-abc"],
+                            "requirement_ids": [],
+                        }
+                    ],
+                    "weaknesses": [
+                        {
+                            "text": "Limited production scale metrics",
+                            "fact_ids": [],
+                            "requirement_ids": ["req-abc"],
+                        }
+                    ],
                     "opportunities": [],
                     "threats": [],
                 },
                 "recruiter_concerns": [
-                    {"text": "Verify ownership scope on team projects", "fact_ids": ["fact-abc"], "requirement_ids": ["req-abc"]}
+                    {
+                        "text": "Verify ownership scope on team projects",
+                        "fact_ids": ["fact-abc"],
+                        "requirement_ids": ["req-abc"],
+                    }
                 ],
                 "preparation_strategy": [
-                    {"text": "Prepare concrete STAR story for testing service", "fact_ids": ["fact-abc"], "requirement_ids": ["req-abc"]}
+                    {
+                        "text": "Prepare concrete STAR story for testing service",
+                        "fact_ids": ["fact-abc"],
+                        "requirement_ids": ["req-abc"],
+                    }
                 ],
             },
             "resume_content": {
@@ -417,7 +451,12 @@ def test_phase1_role_strategy_brief_v1_and_v2_and_evidence_followups(tmp_path, s
                 "locales": {
                     "en": {
                         "signals": [
-                            {"block_id": "sig-1", "label": "Core", "text": "Built test automation", "fact_ids": ["fact-abc"]}
+                            {
+                                "block_id": "sig-1",
+                                "label": "Core",
+                                "text": "Built test automation",
+                                "fact_ids": ["fact-abc"],
+                            }
                         ],
                         "professional_experience": [{"block_id": "exp-1"}],
                     }

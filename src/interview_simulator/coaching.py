@@ -62,9 +62,7 @@ def evidence_packet(snapshot: dict, question: dict, facts: dict[str, str]) -> tu
     return candidate, {**question, "company_evidence": company, "coaching_contract": CONTRACT_VERSION}
 
 
-def _extract_analysis_items(
-    items: Any, confirmed_fact_ids: set[str], limit: int = 4
-) -> list[dict[str, Any]]:
+def _extract_analysis_items(items: Any, confirmed_fact_ids: set[str], limit: int = 4) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     if not isinstance(items, list):
         return result

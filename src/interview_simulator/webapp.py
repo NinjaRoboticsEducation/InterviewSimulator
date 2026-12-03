@@ -510,7 +510,7 @@ async def start_run_coach(run_id: str, request: CoachStartRequest | None = None)
     phase = request.phase if request else "post_interview"
     consent = request.cloud_consent if request else False
     try:
-        return await active.start_coaching_session(run_id=run_id, phase=phase, cloud_consent=consent)
+        return active.start_coaching_session(run_id=run_id, phase=phase, cloud_consent=consent)
     except KeyError as exc:
         raise HTTPException(404, "Interview not found") from exc
     except (ValueError, FileNotFoundError, InterviewWikiError) as exc:
@@ -537,7 +537,7 @@ async def post_run_coach_turn(run_id: str, request: CoachTurnRequest):
     async def _run_turn() -> dict[str, Any]:
         session_id = request.session_id
         if not session_id:
-            session = await active.start_coaching_session(
+            session = active.start_coaching_session(
                 run_id=run_id,
                 phase=request.phase or "post_interview",
                 cloud_consent=request.cloud_consent,
@@ -584,7 +584,7 @@ async def create_coaching_session_route(request: CoachingSessionRequest):
     active = _active_engine()
     try:
         parse_ref(request.opportunity)
-        return await active.start_coaching_session(
+        return active.start_coaching_session(
             opportunity=request.opportunity,
             locale=request.locale,
             phase=request.phase,

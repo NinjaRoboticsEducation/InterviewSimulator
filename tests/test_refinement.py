@@ -828,7 +828,9 @@ def test_google_400_and_connect_errors_classified_cleanly_def34(tmp_path):
                     "code": 400,
                     "message": f"API key not valid: {SECRET}",
                     "status": "INVALID_ARGUMENT",
-                    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}],
+                    "details": [
+                        {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}
+                    ],
                 }
             },
         )
@@ -942,9 +944,25 @@ def test_pricing_config_and_unverified_status_risk05():
 
     assert PRICING_VERIFIED_UNTIL >= date(2027, 12, 31)
     assert pricing_status("google", "gemini-3.8-flash", today=date(2027, 6, 1)) == "verified"
-    assert estimated_cost("google", "gemini-3.8-flash", {"input_tokens": 1000, "output_tokens": 1000}, today=date(2027, 6, 1)) is not None
+    assert (
+        estimated_cost(
+            "google",
+            "gemini-3.8-flash",
+            {"input_tokens": 1000, "output_tokens": 1000},
+            today=date(2027, 6, 1),
+        )
+        is not None
+    )
     assert pricing_status("google", "gemini-3.8-flash", today=date(2028, 1, 1)) == "pricing unverified"
-    assert estimated_cost("google", "gemini-3.8-flash", {"input_tokens": 1000, "output_tokens": 1000}, today=date(2028, 1, 1)) is None
+    assert (
+        estimated_cost(
+            "google",
+            "gemini-3.8-flash",
+            {"input_tokens": 1000, "output_tokens": 1000},
+            today=date(2028, 1, 1),
+        )
+        is None
+    )
 
 
 def test_coach_preserves_primary_and_audit_provenance_def09(tmp_path, monkeypatch):

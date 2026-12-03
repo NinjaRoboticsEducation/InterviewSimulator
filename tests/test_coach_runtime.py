@@ -78,13 +78,23 @@ def _sample_snapshot() -> dict:
                     }
                 ],
                 "swot": {
-                    "strengths": [{"text": "Strong Python testing", "fact_ids": ["fact-python-api"], "requirement_ids": []}],
+                    "strengths": [
+                        {
+                            "text": "Strong Python testing",
+                            "fact_ids": ["fact-python-api"],
+                            "requirement_ids": [],
+                        }
+                    ],
                     "weaknesses": [],
                     "opportunities": [],
                     "threats": [],
                 },
                 "recruiter_concerns": [
-                    {"text": "Verify scale beyond internal tooling", "fact_ids": [], "requirement_ids": ["req-scale"]}
+                    {
+                        "text": "Verify scale beyond internal tooling",
+                        "fact_ids": [],
+                        "requirement_ids": ["req-scale"],
+                    }
                 ],
                 "preparation_strategy": [],
             },
@@ -205,10 +215,16 @@ def test_synthetic_hallucination_rejection_suite():
     grounded = {
         "reply": "You can cite fact-python-api (serving 20 internal engineers) alongside research-safety.",
         "confirmed_facts": [
-            {"fact_id": "fact-python-api", "statement": "Built a Python test service serving 20 internal engineers."}
+            {
+                "fact_id": "fact-python-api",
+                "statement": "Built a Python test service serving 20 internal engineers.",
+            }
         ],
         "company_sources": [
-            {"source_id": "research-safety", "excerpt": "Acme Robotics invests in verifiable safety benchmarks."}
+            {
+                "source_id": "research-safety",
+                "excerpt": "Acme Robotics invests in verifiable safety benchmarks.",
+            }
         ],
         "suggested_framing": ["Frame how you would design low-latency tests."],
         "unverified_gaps": [],
@@ -280,9 +296,7 @@ def test_coach_runtime_multiturn_session_and_separate_budget(tmp_path):
             assert set(llm_request.tools_dict) == set(COACH_TOOL_NAMES)
             # Invoke tool on first turn if not yet called, else return grounded JSON
             has_tool_response = any(
-                getattr(p, "function_response", None)
-                for c in llm_request.contents
-                for p in (c.parts or [])
+                getattr(p, "function_response", None) for c in llm_request.contents for p in (c.parts or [])
             )
             if not has_tool_response and len(llm_request.contents) == 1:
                 yield LlmResponse(
@@ -300,7 +314,12 @@ def test_coach_runtime_multiturn_session_and_separate_budget(tmp_path):
                 return
             payload = {
                 "reply": "Based on fact-python-api, highlight your Python test service for 20 internal engineers.",
-                "confirmed_facts": [{"fact_id": "fact-python-api", "statement": "Built a Python test service serving 20 internal engineers."}],
+                "confirmed_facts": [
+                    {
+                        "fact_id": "fact-python-api",
+                        "statement": "Built a Python test service serving 20 internal engineers.",
+                    }
+                ],
                 "company_sources": [],
                 "suggested_framing": ["Connect testing discipline to Acme Robotics safety benchmarks."],
                 "unverified_gaps": [],

@@ -1,67 +1,96 @@
 # InterviewSimulator
 
+**Private, evidence-grounded interview practice and interactive Career Coach powered by Google ADK 2.10.0, PersonalWiki, and InterviewWiki.**
+
 ## 1. What this project does
 
-InterviewSimulator helps you practise for a specific job using your real, reviewed career background. Choose a prepared opportunity, answer ten interview questions, and receive a report with scores, feedback, and practical answer examples. You can type or speak one answer at a time. English, Japanese, and Traditional Chinese are supported; Traditional Chinese uses Mandarin speech.
+InterviewSimulator helps you practise for a real job using your confirmed career history instead of AI guesswork. You prepare your career records in **PersonalWiki**, build a role package in **InterviewWiki**, and practise ten structured interview questions by voice or keyboard. English (`en`), Japanese (`ja`), and Traditional Chinese (`zh-Hant`, with Mandarin speech) are supported across the interface, speech pipeline, scoring, and coaching.
 
-**PersonalWiki** holds your confirmed experience. **InterviewWiki** prepares the job description, company research, compatibility analysis, questions, and tailored resume. You prepare these manually before practising. The simulator reads the approved package and saves a separate report for every practice run under that job.
+Three principles guide every session:
 
-The conversation uses **Google ADK 2.x**, Google's Agent Development Kit, to manage the interview steps. Text tasks can run locally with **llama.cpp**, a program that runs downloaded models, or through Ollama, Google, OpenAI, or Anthropic. Microphone recordings, speech recognition, and spoken questions always stay on your computer. Cloud providers receive the selected text needed for the tasks you enable; you agree to this before starting.
-
-Your score describes the evidence in this practice interview. It does not predict a hiring decision. Answer examples use confirmed profile statements and mark missing details for you to verify.
+1. **Audio stays on your device:** Microphone recording, `whisper.cpp` transcription, and spoken question playback always run locally on your computer—even when you select a cloud text model.
+2. **Confirmed facts only:** Only candidate facts marked `confidence == "confirmed"` and non-sensitive (`sensitive: false`) enter simulation snapshots and Career-Coach tools. Contact details (`email`, `phone`, `website`, `linkedin`, `youtube`, `photo`) are stripped from `resume-content.json` before Snapshot v2 storage or LLM dispatch.
+3. **Immutable scores alongside interactive coaching:** Your 5-dimension rubric score reflects only the evidence inside your confirmed practice answers and never predicts a hiring decision. Alongside scoring, the **Career Coach** helps you plan before the interview, review drafts before submission, debrief weak areas after your report, and track action items across runs—flagging any unverified claim as `unverified-in-personalwiki` instead of inventing experience.
 
 ```mermaid
 flowchart LR
-    P[Review PersonalWiki] --> W[Prepare InterviewWiki job package]
-    J[Job description and company research] --> W
-    W --> C[Choose text models and a job]
-    C --> I[Practise ten interview answers]
-    I --> R[Review and correct answers]
-    R --> E[Score, coach, and save a report]
+    P["1. Review PersonalWiki (Confirmed Facts)"] --> W["2. Prepare InterviewWiki Job Package"]
+    J["Job Description and Public Research"] --> W
+    W -->|"Read-Only Snapshot v2 (PII Stripped)"| B["3. Role Strategy Brief and Model Setup"]
+    B --> C["4. Pre-Interview Coach (Optional)"]
+    B --> I["5. Practise 10 Answers (Voice or Text)"]
+    I --> R["6. Review Drafts and Optional Draft Coach"]
+    R --> E["7. Lock Answers, Score, and Debrief"]
+    E --> F["Career Action Plan and evidence-followups.md"]
 ```
 
-## 2. Quick start: from installation to your first report
+---
+
+## 2. Architecture & 6-Step Career-Coach Workflow
+
+```mermaid
+flowchart TD
+    S1["Step 1: Get started (UI Language EN / JA / ZH-Hant)"]
+    S2["Step 2: Select Model (Auto-Detect Local :8080 / :8081 or Cloud / Ollama)"]
+    S3["Step 3: Select Job (Role Strategy Brief + Longitudinal Progress + Pre-Interview Coach)"]
+    S4["Step 4: Start Interview (10 Questions + Local Voice / Text Composer)"]
+    S5["Step 5: Review Answers (Edit Drafts + Ask Coach to Review Draft)"]
+    S6["Step 6: Interview Report (Immutable Scores + Coach Debrief + Action Plan + Saved Runs)"]
+
+    S1 --> S2 --> S3 --> S4 --> S5 --> S6
+```
+
+| Step / Mode | What happens | Where data lives |
+|---|---|---|
+| **Step 1 — Get started** | Choose the interface language (`en`, `ja`, `zh-Hant`) and review local-audio privacy rules. | Browser state only |
+| **Step 2 — Select Model** | Auto-probes local `llama-server` (`:8080`, `:8081`, or `INTERVIEW_SIMULATOR_MODEL_URL`) or scans offline `.gguf` files; connects Google, OpenAI, Anthropic, or Ollama (`Own computer` or `Official cloud`). | `.simulator/model-settings.json` (keys stay in memory or native OS vault) |
+| **Step 3 — Select Job** | Inspects the **Role Strategy & Readiness Brief** (match/partial/gap/unknown requirement pills, recruiter concerns, SWOT highlights, longitudinal score trends, confirmation-needed claims), chooses **Exam** or **Coached rehearsal**, and optionally chats with the **Pre-Interview Coach**. | Read-only Snapshot v2 (`InterviewWiki/Output/...`) + SQLite v4 |
+| **Step 4 — Start Interview** | Answers 10 questions (plus greeting and closing) via local `whisper.cpp` voice recording or keyboard. **Extend recording** appends segments; **Record answer** replaces after transcription. | `.simulator/question-bank.sqlite` + ADK `Workflow` sessions |
+| **Step 5 — Review answers** | Revisits confirmed answers before scoring locks them. Optional **Ask Coach to Review Draft** gives pre-scoring coaching feedback against your confirmed `fact_ids` and STAR plans. | `.simulator/question-bank.sqlite` (`answer_versions`) |
+| **Step 6 — Interview report** | Generates immutable 5-dimension rubric scores, 10 grounded examples, Markdown / standalone HTML / Print exports, **Interactive Career-Coach Debrief** (Confirmed Facts vs. Suggested Framing / Unverified Gaps), **Career Action Plan** checklist, **Grant +12 calls & resume** recovery, and **Saved interviews**. | `InterviewWiki/Output/<company>/<opp>/Simulations/<run-id>/` + SQLite v4 |
+
+---
+
+## 3. Quick start: from installation to your first report
 
 ### Choose hardware and an installation profile
 
-| Device | Practical starting point |
+| Profile / Device | Practical starting point |
 |---|---|
 | Reference hardware | **2018 Mac mini**, 3 GHz six-core Intel Core i5, **32 GB RAM**, macOS Sequoia 15.7.9. Local model and synthetic speech checks were performed on this machine. |
-| Newer Mac | Apple Silicon with 16 GB or more is a reasonable starting point; use 32 GB for more room when running several applications. Configure and test its own voices. |
-| Windows/Linux PC | A conservative local 9B setup uses 32 GB RAM. Text adapters and installation logic have automated tests; physical voice/device qualification remains open. |
-| Cloud text | No local Qwen download or llama server is needed when **every enabled text task** uses a cloud model. Local voice still needs its own software and model. |
-| Storage | Allow at least 10 GB for 9B, whisper small, environments, and download headroom; leave more space for your private source files and practice history. |
+| Newer Mac | Apple Silicon with 16 GB or more is a reasonable starting point; use 32 GB when running several applications. Configure and test its own voices. |
+| Windows / Linux PC | A conservative local 9B setup uses 32 GB RAM. Text adapters and installation logic have automated tests; physical voice/device qualification remains open. |
+| Cloud text | No local Qwen download or `llama-server` is needed when **every enabled text task** uses a cloud model. Local voice still needs `whisper.cpp`, `ffmpeg`, and OS/Piper voices. |
+| Storage | Allow at least 10 GB for 9B, whisper small, environments, and download headroom; leave extra space for private source files and practice history. |
 
-The quality-first local model is **Qwen3.5-9B Q4_K_M**. The speed alternative is **Qwen3.5-4B Q4_K_M**. “9B” and “4B” describe the model size; Q4_K_M is a compact four-bit format. The Intel Mac can take minutes to assess and coach an answer. Questions appear without waiting for scoring because report work happens afterward. See [current validation and timings](doc/DURABILITY_IMPLEMENTATION_AND_VALIDATION.md) for measured conditions and limitations.
-
-| Profile | Python applications | Qwen / llama server | Local recording and transcription | Local question playback |
+| Installation Profile | Python apps | Qwen / `llama-server` | Local recording & transcription | Local question playback |
 |---|---|---|---|---|
 | `cloud-text` | Required | Not needed | Optional | Optional |
-| `cloud-local-voice` | Required | Not needed | whisper.cpp, multilingual small model, FFmpeg | Installed OS voice, or configured Piper/Open JTalk |
+| `cloud-local-voice` | Required | Not needed | `whisper.cpp`, multilingual `ggml-small.bin`, `ffmpeg` | Installed OS voice, or Piper / Open JTalk |
 | `local-text` | Required | Required | Optional | Optional |
-| `local-voice` | Required | Required | whisper.cpp, multilingual small model, FFmpeg | Installed OS voice, or configured Piper/Open JTalk |
+| `local-voice` | Required | Required | `whisper.cpp`, multilingual `ggml-small.bin`, `ffmpeg` | Installed OS voice, or Piper / Open JTalk |
 
-### Step 1 — Install the project
+### Step 1 — Install the monorepo project
 
-Install [Git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/getting-started/installation/), the Python environment manager. On macOS, install [Homebrew](https://brew.sh/) if you want the setup script to install native tools. Use the vendors' instructions for these initial system installations.
+Install [Git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/getting-started/installation/). On macOS, install [Homebrew](https://brew.sh/) if you want the setup script to install native tools.
 
 ```sh
-git clone https://github.com/NinjaRoboticsEducation/InterviewSimulator.git
-cd InterviewSimulator
+git clone <your-repository-url>
+cd PersonalInterviewSimulator
 ```
 
-A clone includes the wiki applications, but not your private resumes, job packages, API keys, reports, or model files. You can also copy the whole project folder. Open your terminal in the copy you intend to use.
+A clone includes both `PersonalInterviewSimulator` and `InterviewWiki` source code in one privacy-hardened monorepo, while `.gitignore` excludes your private resumes, job packages, API keys, `.simulator/` databases, reports, and downloaded model files.
 
-**Intel Mac prerequisite:** the locked `cryptography` Python package has no Intel Mac wheel (prebuilt package), and the clean installation here compiled it successfully. Install Apple's development tools, Rust, and OpenSSL first—even for cloud text:
+**Intel Mac prerequisite:** the locked `cryptography` package compiles from source on Intel Mac. Install Apple's command-line tools, Rust, and OpenSSL first—even for `cloud-text`:
 
 ```sh
 xcode-select --install
 brew install openssl@3 rust pkgconf
 ```
 
-If Apple's tools are already installed, keep the existing installation. Rust and OpenSSL support this Python dependency build; they are separate from voice and Qwen requirements. See the [official cryptography build guide](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos). Do not downgrade the locked dependency to avoid a compiler error.
+See the [official cryptography build guide](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) if needed; do not downgrade the locked dependency.
 
-**macOS / Linux:** with an existing Python 3 interpreter, preview the installation, then install your chosen profile:
+**macOS / Linux:** preview the installation, then run your chosen profile:
 
 ```sh
 sh scripts/setup.sh --profile local-voice --model 9b --dry-run
@@ -74,31 +103,27 @@ For cloud text only:
 sh scripts/setup.sh --profile cloud-text
 ```
 
-**Windows PowerShell:** the dry-run preview needs an existing Python 3 interpreter and does not install one.
+**Windows PowerShell:**
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Profile local-voice -Model 9b -DryRun
 powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Profile local-voice -Model 9b -InstallNative
 ```
 
-The execution policy option applies to that one setup process. Windows also needs Git, CMake, a C++ build environment, and FFmpeg on `PATH` when building native tools. See the [platform installation and voice guide](doc/installation/LOCAL_VOICE_SETUP.md).
+Windows requires Git, CMake, a C++ build environment, and FFmpeg on `PATH` when building native tools. See the [platform installation and voice guide](doc/installation/LOCAL_VOICE_SETUP.md).
 
-The script installs Python 3.13 and the three locked Python environments, downloads only the selected models, verifies their **SHA-256 checksum** (a file fingerprint), and creates `.env` only if it is absent. Existing private settings are preserved. Copied Python environments are detected, retained under `.simulator/environment-backups/`, and recreated so commands point to the current project. Interrupted downloads can resume. A mismatched existing model is rejected rather than overwritten. `--skip-models` is available if you manage model files yourself. Native installation requires `--install-native`; administrator/package-manager access may be needed. Exit code 2 means Python setup completed but required native tools are still missing.
+The installer installs Python 3.13 and the three locked Python environments (`PersonalInterviewSimulator`, `InterviewWiki`, `InterviewWiki/PersonalWiki`), verifies SHA-256 model checksums from [the download manifest](config/download-manifest.json), and creates `.env` only when absent. Copied `.venv` folders are backed up under `.simulator/environment-backups/` and recreated cleanly.
 
-On the reference Mac, Homebrew installs missing `llama.cpp`, `whisper.cpp`, and `ffmpeg`. Linux automation covers Debian/Ubuntu package tooling and pinned source builds; other distributions need the manual route. This is a guided installer, not a claim that every operating system can install all speech assets unattended.
-
-For a manual Python-only installation:
+For manual Python-only setup:
 
 ```sh
 uv python install 3.13
 uv sync --locked
-cd InterviewWiki
-uv sync --locked
-cd PersonalWiki
-uv sync --locked
+(cd InterviewWiki && uv sync --locked)
+(cd InterviewWiki/PersonalWiki && uv sync --locked)
 ```
 
-### Step 2 — Build and review PersonalWiki
+### Step 2 — Build and review `PersonalWiki`
 
 From `InterviewWiki/PersonalWiki`:
 
@@ -107,34 +132,34 @@ uv run llmwiki init
 uv run llmwiki doctor
 ```
 
-Place your resume in `raw/articles/`. Career notes belong in `raw/notes/`, certificates in `raw/papers/`, and portfolio images in `raw/media/`. Register each source; replace the sample filename below with your own:
+Place your original files under `raw/`: resumes in `raw/articles/`, career notes in `raw/notes/`, certificates in `raw/papers/`, and portfolio images (plus optional `Profile.png`/`Profile.jpg`) in `raw/media/`. Register each file:
 
 ```sh
 uv run llmwiki source add raw/articles/MyResume.pdf
 uv run llmwiki source list
 ```
 
-Registration does not create a complete wiki. Follow the ingestion and review workflow in [PersonalWiki/AGENTS.md](InterviewWiki/PersonalWiki/AGENTS.md). With a coding assistant, you can request:
+Follow the ingestion and review workflow in [PersonalWiki/AGENTS.md](InterviewWiki/PersonalWiki/AGENTS.md). With an AI coding assistant, you can ask:
 
-> Read PersonalWiki/AGENTS.md and its ingestion and review skills. Build source-linked wiki pages from my files, preserve the originals, check every career claim against its source, and show uncertainties for my review.
+> Read InterviewWiki/PersonalWiki/AGENTS.md and its ingestion and review skills. Build source-linked wiki pages from my files, preserve the originals, check every career claim against its source, and show uncertainties for my review.
 
-Review the resulting pages, resolve unsupported claims, and run:
+Review the generated pages, resolve unsupported claims, and verify strict lint passes:
 
 ```sh
 uv run llmwiki lint --strict
 ```
 
-Only confirmed, non-sensitive facts are eligible for simulation. Do this once, then repeat it whenever your background changes. A machine-generated review must not be described as human verification.
+Only confirmed, non-sensitive facts are eligible for simulation and coaching. Machine-generated reviews never count as human verification.
 
-### Step 3 — Register and prepare a job
+### Step 3 — Register and prepare a job in `InterviewWiki`
 
-Return to `InterviewWiki`. Create a company/opportunity folder and place the job description here:
+Return to `InterviewWiki/`. Create a company/opportunity folder and place the job description here:
 
 ```text
 JobDescriptions/example-company/python-engineer/sources/JobDescription.md
 ```
 
-The folder names become the reference `example-company/python-engineer`. Run:
+Then run:
 
 ```sh
 uv run interviewwiki init
@@ -143,20 +168,18 @@ uv run interviewwiki opportunity register example-company/python-engineer
 uv run interviewwiki task prepare example-company/python-engineer --kind full-package
 ```
 
-Complete the company-research and full-package workflows described in [InterviewWiki/AGENTS.md](InterviewWiki/AGENTS.md) and [its guide](InterviewWiki/README.md). The package must contain sourced company research, candidate compatibility analysis, interview questions and answer plans, and a tailored resume. `task prepare` creates the workspace; it does not write the whole package automatically.
-
-When ready:
+Complete the company-research and full-package workflows described in [InterviewWiki/AGENTS.md](InterviewWiki/AGENTS.md) and [its guide](InterviewWiki/README.md) so the package includes sourced company research, compatibility analysis (`match-analysis.json`), interview question/STAR plans (`answer-plans.json`), claim ledger (`claim-ledger.json`), and tailored resume (`resume-content.json` + HTML/PDF). Validate strictly and finalize:
 
 ```sh
 uv run interviewwiki task validate example-company/python-engineer --kind full-package --strict
 uv run interviewwiki task finalize example-company/python-engineer --kind full-package
 ```
 
-Fix every strict validation error before finalizing. Repeat this step for each job. Back at the project root, `uv run interview-simulator jobs` lists opportunities and explains missing preparation.
+Back at `PersonalInterviewSimulator/`, `uv run interview-simulator jobs` lists ready opportunities and explains any missing preparation.
 
-### Step 4 — Configure local models and voices
+### Step 4 — Configure local models, Option A shared server, and voices
 
-Skip Qwen setup if all enabled text tasks will use cloud models. The installer creates `.env` with the selected local model paths. For a manual setup, copy `.env.example` to `.env`, then fill in the paths. Keep `.env` private.
+Skip Qwen setup if **all** enabled text tasks will use cloud models. Copy `.env.example` to `.env` (kept private by `.gitignore`):
 
 ```dotenv
 INTERVIEW_SIMULATOR_GGUF=models/primary/Qwen3.5-9B-Q4_K_M.gguf
@@ -164,29 +187,30 @@ INTERVIEW_SIMULATOR_WHISPER_MODEL=models/whisper/ggml-small.bin
 INTERVIEW_SIMULATOR_TTS_BACKEND=auto
 ```
 
-The Qwen model handles text; it cannot transcribe your microphone. `ggml-small.bin` must be the **multilingual whisper.cpp small** model, not an English-only `.en` model or a tiny test fixture. Pinned downloads, hashes, and licenses are recorded in [the download manifest](config/download-manifest.json).
+#### Local `llama-server` Auto-Detection & Shared Option A (`:8080`)
 
-On macOS, install English, Japanese, and Mandarin voices through System Settings → Accessibility → Spoken Content. Check the available names with `say -v '?'`. The app prefers Samantha, Kyoko, and Meijia when installed, then searches by language. You can override names in `.env`. Missing voices are reported before you record.
+On startup and Step 2 (**Select Model**), InterviewSimulator automatically probes loopback `llama-server` endpoints in priority order—your configured `INTERVIEW_SIMULATOR_MODEL_URL`, `http://127.0.0.1:8080/v1`, and `http://127.0.0.1:8081/v1`—via `GET /props` and `GET /v1/models`:
 
-Windows uses installed **System.Speech** voices, which may differ from voices visible elsewhere in Windows. Linux can use Piper for English/Mandarin and Open JTalk for Japanese. Piper's engine and each voice have separate licenses; the project does not assume a qualified Japanese Piper voice exists. Follow the complete [local voice setup guide](doc/installation/LOCAL_VOICE_SETUP.md), including actual playback and transcription checks.
-
-Start your configured local Qwen model in one terminal:
-
-```sh
-uv run interview-simulator local-server
-```
-
-By default this starts a CPU server on `127.0.0.1:8081`, with six threads, a 4,096-token context, and alias `interview-local`. Custom loopback host, port, alias, and local authentication settings come from this copy’s `.env`. Leave it running. For unusually long answers, you can explicitly restart it with `--context-tokens 8192` (up to 16384); larger contexts need more memory and may be slower. GPU acceleration is opt-in with `--gpu-layers`, after checking that your native build supports your device. If you change the port, update `INTERVIEW_SIMULATOR_MODEL_URL` in `.env` to the matching numeric loopback URL ending in `/v1`.
-
-To use 4B, install with `--model 4b` and explicitly change the existing `.env` to:
+- **Dedicated local server (`:8081`):** Run `uv run interview-simulator local-server` in one terminal to start a CPU server on `127.0.0.1:8081` (6 threads, 4,096-token context, alias `interview-local`). Use `--context-tokens 8192` (up to `16384`) for longer multi-turn coaching transcripts, or `--gpu-layers` when your native build supports GPU acceleration.
+- **Option A Shared `ADKApplications` `llama-server` (`:8080`):** If you already run `EchoLearning`'s shared `llama-server` on `http://127.0.0.1:8080/v1` (serving `Qwen3.5-9B-Q6_K.gguf`), Step 2 detects it automatically (`Qwen3.5-9B-Q6_K.gguf (running on :8080)`), or you can pin it explicitly in `.env`:
 
 ```dotenv
-INTERVIEW_SIMULATOR_GGUF=models/fallback/Qwen3.5-4B-Q4_K_M.gguf
+INTERVIEW_SIMULATOR_MODEL_URL=http://127.0.0.1:8080/v1
+INTERVIEW_SIMULATOR_GGUF=/Volumes/NINJA_EXT/PersonalApplications/ADKApplications/EchoLearning/models/Qwen3.5-9B-Q6_K.gguf
+INTERVIEW_SIMULATOR_MODEL_NAME=qwen3.5-9b-q6_k
 ```
 
-Stop and restart the model server. Begin a new run when changing a scoring model; existing scores retain their original model identity. The app does not silently switch models or providers.
+- **When no server is running:** Step 2 scans `INTERVIEW_SIMULATOR_GGUF` and `models/**/*.gguf` so installed local models remain visible with clear startup instructions.
 
-In a second terminal at the project root:
+Other useful environment variables documented in [`.env.example`](.env.example):
+- `INTERVIEW_SIMULATOR_MODEL_API_KEY` — optional local `llama-server` bearer token (never commit real keys).
+- `INTERVIEW_SIMULATOR_STATE_DIR` — overrides `.simulator/` for isolated testing or audit servers.
+
+#### Local voice checks
+
+`ggml-small.bin` must be the **multilingual `whisper.cpp` small** model, not an English-only `.en` model. On macOS, install English (`Samantha`), Japanese (`Kyoko`), and Mandarin (`Meijia`) voices in System Settings → Accessibility → Spoken Content (`say -v '?'`). Windows uses `System.Speech`; Linux supports `piper` (English/Mandarin) and `open-jtalk` (Japanese). See [the local voice setup guide](doc/installation/LOCAL_VOICE_SETUP.md).
+
+Verify readiness in a second terminal (fast cached GGUF digest check runs in under 1 second; add `--verify-hash` to recompute multi-GB SHA-256 digests):
 
 ```sh
 uv run interview-simulator doctor
@@ -194,243 +218,207 @@ uv run interview-simulator jobs
 uv run interview-simulator voice-test /private/tmp/interview-en.wav --locale en
 ```
 
-On Windows, use a new output path such as `C:\Temp\interview-en.wav`. Play the WAV to verify that you hear the expected voice. Repeat with `--locale ja` and `--locale zh-Hant`. Record a short answer in the built-in browser and check the recognized text. Physical microphone quality is a separate check from software readiness.
+---
 
-### Step 5 — Practise in the built-in browser
+## 4. Using Cloud Providers & Ollama
 
-From the root:
+### Google, OpenAI, and Anthropic setup & clear diagnostics
+
+1. On **Select Model**, pick **Google**, **OpenAI**, or **Anthropic** and paste your API key into the password field.
+2. By default, keys stay only in the running server's memory. Check **Remember on this device using the OS credential vault** only if you want macOS Keychain, Windows Credential Manager, or SecretService/KWallet to store it (keys are bound to a stable `.simulator/installation.json` ID and never transfer across copied folders).
+3. Cloud HTTPS requests honor system HTTPS proxy environment variables (`trust_env=True` on fixed endpoints `generativelanguage.googleapis.com`, `api.openai.com`, `api.anthropic.com`), while loopback `llama-server` and local Ollama strictly bypass proxies (`trust_env=False`).
+4. **Clear error reporting:** If a connection or generation fails, Step 2 and the status banner now report the exact cause instead of a generic fallback:
+   - `AUTHENTICATION_FAILED` (including Google HTTP `400` `API_KEY_INVALID`, `API_KEY_HTTP_REFERRER_BLOCKED`, `API_KEY_IP_ADDRESS_BLOCKED`, or `SERVICE_DISABLED`) — tells you to verify the key, API enablement, or referrer/IP restrictions in Google AI Studio / provider console.
+   - `RATE_LIMITED` — shows the retry cooldown delay before resuming report or coaching tasks.
+   - `TIMEOUT` — explains that the request timed out (and was not automatically retried to avoid duplicate billing).
+   - `PROVIDER_UNAVAILABLE` — indicates network, proxy, TLS certificate, or upstream availability issues (`HTTP 503`).
+
+### Using Ollama (`Own computer` or `Official cloud`)
+
+1. Install [Ollama](https://ollama.com/download) for local inference (`http://127.0.0.1:11434`), or choose **Official cloud** (`https://ollama.com`) with your Ollama API key. Arbitrary remote/private-network hosts are blocked.
+2. Pull your preferred model (e.g. Qwen3.5-9B Q4_K_M or 4B Q4_K_M); the app records its exact digest and quantization. For cloud models routed through your local Ollama daemon, run `ollama signin` in your terminal first.
+3. Choose a discovered model and click **Test model** to run the 9-task `ollama-tasks-v3` check (covering multilingual tasks, natural motivation wording in `en`/`ja`/`zh-Hant`, and rejection of an invented achievement). Progress displays `N / 9` with a **Stop model test** button (auto-cancels after 45s without polling or 600s total). Leave reasoning at **Provider default** unless your model explicitly supports a reasoning level.
+
+---
+
+## 5. Practising in the Browser & Career-Coach Workflow
+
+Start the built-in web server (described visually in [DESIGN.md](DESIGN.md)):
 
 ```sh
 uv run interview-simulator serve
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765) in Safari, Chrome, or Edge. The six steps guide you from Get started through model/job selection, interview practice, answer review, and your report.
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765) in Safari, Chrome, or Edge.
 
-1. **Get started:** Choose your interface language and read the short introduction. Continue to Select Model.
-2. **Select Model:** Local is selected by default. For Google, OpenAI, or Anthropic, enter the key directly into the password field. The app discovers models available to that account. By default the key stays only in the running server's memory. Select “Remember on this device” only if you want the operating system's credential vault to store it. Never put cloud keys into chat, a report, or a Git commit.
-   **Model settings:** Choose one text model, or open advanced settings to assign different models to question preparation, assessment, coaching, and summary. Optional generated variants and summary are off by default. Unknown models need a synthetic structured-output check; a successful check confirms the response format, not interview quality. Test requests may incur API charges.
-3. **Select Job Interview:** Choose a ready opportunity and a language. Review voice readiness and the provider disclosure. Cloud text requires explicit consent. Missing voice setup still allows typed answers.
-4. **Start Interview:** Play the greeting or question; record one answer or type it. Correct the transcript before confirming. Progress shows the question number and saved answers. Previous question and Review answers let you revisit confirmed answers. Pause interview saves the run and keeps you in the interview workspace; Resume practice continues it. Get started, Select Model, and Select Job Interview stay locked until you cancel or finish the interview. Cancel preserves the history; Restart prepares a new run.
-5. **Review your answers:** Correct earlier answers before generating the report. Edits preserve original versions and the already selected question sequence. Saving from another tab with an outdated revision is rejected so it cannot overwrite newer work.
-6. **Interview report:** Generating the report locks the final answers. The browser shows formatted feedback, topic and rubric score bars, strengths, and practice priorities. You can download Markdown or standalone HTML, or print. Stop report work saves completed scores; resuming finishes missing work without recalculating them.
+1. **Step 1 — Get started:** Select UI language (`en`, `ja`, `zh-Hant`) and continue.
+2. **Step 2 — Select Model:** Confirm your auto-detected local `llama-server`, cloud provider, or Ollama model. Open **Advanced model settings** if you want separate models for question preparation, assessment, coaching, summary, or localization, or to adjust the ADK task attempt budget (`max_calls`, default `48`).
+3. **Step 3 — Select Job Interview:**
+   - Pick a prepared job, interview language, question flow (**Fixed practice** or **Adaptive question order**), and **Practice mode** (**Exam** vs. **Coached rehearsal**).
+   - Review the **Role Strategy & Readiness Brief** card: match/partial/gap/unknown requirement pills, longitudinal progress trend across previous runs, claims needing confirmation, top recruiter concerns, and SWOT highlights.
+   - Click **Pre-interview coach** to ask how to position your confirmed experience before answering a single question.
+4. **Step 4 — Start Interview:** Play the greeting/question, record or type your answer (max 6,000 chars; 3 minutes / 20 MB per voice segment; **Extend recording** appends new transcripts). Use **Previous question**, **Pause interview**, **Cancel interview**, or **Restart interview** anytime.
+5. **Step 5 — Review your answers:** Edit any answer before scoring starts (stale-tab edits are blocked by optimistic revisions). In rehearsal, click **Ask Coach to Review Draft** on any row for grounded inline feedback before locking answers.
+6. **Step 6 — Interview report & Interactive Career-Coach Debrief:**
+   - **Scores & Exports:** View topic and 5-dimension rubric bars, strengths, practice priorities, **Target-Role Alignment**, **Longitudinal Progress Delta**, and **Actionable Career-Coach Plan**. Download Markdown, standalone scrollable HTML, or print.
+   - **In-app `+12` call-grant recovery:** If `CALL_BUDGET` pauses a draft report mid-scoring, click **Grant +12 calls & resume** directly in the report toolbar—no terminal restart needed.
+   - **Career-Coach Debrief (`#coach-panel`):** Use quick-action buttons (*Improve lowest-scoring topic*, *Coach skipped questions*, *Address recruiter concerns*) or free-text chat. Every reply separates **Confirmed Profile Facts** (`fact_ids` / `source_ids`) from **Suggested Framing / Unverified Gaps** (tagging any unsupported metric or claim `unverified-in-personalwiki`).
+   - **Career Action Plan (`#action-plan-list`):** Track coaching recommendations across `open`, `practised`, and `resolved` statuses across runs.
+   - **`evidence-followups.md`:** Whenever coaching surfaces unverified experience or confirmation-needed claims, the simulator writes a non-mutating checklist to `InterviewWiki/Output/<company>/<opp>/Simulations/<run-id>/evidence-followups.md` with exact `llmwiki` and `interviewwiki` commands to verify and migrate those facts properly.
+   - **Saved interviews:** Reopen completed reports or resume unfinished runs from the **Saved interviews** list at the bottom of **Step 6 — Interview report** (`cancelled` runs are hidden from the list).
 
-Fixed practice begins with self-introduction, then moves through experience, professional judgment, portfolio, role, and company. Adaptive practice selects from questions previously asked for **the same job and current evidence**, within the required topic slots. It uses a bounded matching policy, including Japanese/Chinese character pairs; it is not model fine-tuning. Sparse banks fall back to the fixed route. Optional question preparation uses an ADK model to choose evidence and focus; trusted language templates assemble the question so it cannot invent a career premise.
+---
 
-The OS vault protects stored keys, but it does not isolate them from all programs running under your own account. Use a trusted computer and Python environment.
+## 6. ADK Web (`Workflow`), `InterviewWiki`, and CLI Tools
 
-Cloud provider model lists are dynamic. The dated [research plan](doc/REFINEMENT_RESEARCH_AND_IMPLEMENTATION_PLAN.md) explains candidate models and costs. Not every account has every model. Provider availability, retention policies, billing and quality remain the provider's responsibility; selecting a cloud model does not make the entire interview local.
+### Practise in Google ADK Web
 
-### Step 6 — Practise in Google ADK Web
-
-Use one interview interface at a time. Stop the built-in server with **Ctrl+C**, then run:
+Use one interface at a time (both share `.simulator/server.lock` on `127.0.0.1:8765`). Stop `serve` with `Ctrl+C`, then run:
 
 ```sh
 uv run interview-simulator serve-adk
-```
-
-Open [the local address](http://127.0.0.1:8765), select `interview_practice`, and type `jobs`. Start with:
-
-```text
-start example-company/python-engineer en
-```
-
-Use `ja` or `zh-Hant` for another interview language; append `adaptive` for bank selection. Type your answers. Commands:
-
-| Command | What it does |
-|---|---|
-| `jobs` / `help` | List prepared jobs and explain how to start |
-| `resume RUN_ID` | Explicitly open an unfinished saved interview; `resume` continues a chat already bound to that run |
-| `history RUN_ID` | Open saved answers without adopting another interview |
-| `retry-preparation` / `baseline` | Retry failed preparation, or use native fixed questions with reduced personalization |
-| `allowance` | Grant 12 more attempts to an interrupted report; cloud requests may be billed |
-| `revise-report cloud-ok` | Create a separate scoring revision from saved answers and current model settings |
-| `skip` | Record an explicit skipped answer |
-| `review` | Read the saved questions and answers without advancing |
-| `edit 1 revised answer` | Change answer 1 before scoring starts |
-| `restart` | Start a new run for the same job; cloud text may require `restart cloud-ok` |
-| `pause` / `cancel` | Pause or abandon the current run, keeping history |
-| `report` / `status` | Generate feedback and check saved progress |
-| `stop-report` | Interrupt report work; completed scores stay saved |
-
-ADK Web shares the saved model configuration. Configure it first through the built-in browser, then stop that server. For a cloud configuration:
-
-```sh
+# Or, when configured models use cloud text:
 uv run interview-simulator serve-adk --allow-cloud-text
 ```
 
-The flag confirms that configured cloud text tasks may receive selected facts and confirmed answers. If no remembered key exists, the terminal prompts privately for a session-only key; keys are not passed in command-line arguments. For a direct `adk web agents` launch, append `cloud-ok` to a start command to confirm cloud text consent. Use the `serve-adk` wrapper for the exclusive server lease and credential bootstrap.
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765), select `interview_practice` (powered by an ADK 2.10.0 `Workflow` in `agents/interview_practice/agent.py`), and type `jobs` or `start example-company/python-engineer en` (add `adaptive` for bank selection).
 
-ADK Web is a **typed development chat interface**. The guided microphone and local speech controls are in the built-in browser. ADK Web displays the report's local file path. Its development chat history is temporary; shared interview answers and reports remain durable. Keep either interface bound to this computer, not exposed to a network.
+| ADK Web Command | What it does |
+|---|---|
+| `jobs` / `help` | List prepared opportunities and commands |
+| `start <opp> <lang> [adaptive]` | Start a new 10-question practice run |
+| `resume [RUN_ID]` / `history RUN_ID` | Resume an unfinished run or inspect saved answers |
+| `retry-preparation` / `baseline` | Retry failed question prep or fall back to fixed questions |
+| `skip` / `review` / `edit N <text>` | Skip, inspect, or revise answer `N` before scoring |
+| `report` / `status` / `stop-report` | Generate report, check progress, or pause report work |
+| `allowance` / `revise-report cloud-ok` | Grant `+12` task attempts or create a new scoring revision |
+| `pause` / `cancel` / `restart` | Pause, cancel, or restart a run |
 
-### Step 7 — Review, repeat, and move your data
+### CLI Maintenance, Backup & Recovery (Portability v2)
 
-**Interface language** changes buttons and messages. Choose it on the Get started landing page; it is hidden and fixed while an interview is open. **Interview language** selects questions, speech, coaching, and the report; it stays fixed for that run. Changing the interface language never translates saved answers.
-
-Reloading or restarting opens the connection screen. Under **Job & readiness → Saved interviews**, explicitly choose **Resume** for unfinished practice. Cancelled interviews are history only. Failed preparation offers **Retry preparation** or **Use native fixed questions**; the latter omits untranslated profile excerpts and explains its reduced personalization.
-
-If a provider reaches a quota or rate limit, report work pauses. The partial report keeps completed scores. Wait for the displayed delay, check the provider account, and choose **Resume unfinished report**. Advanced recovery is available through the terminal commands below, or the ADK chat commands `allowance` and `revise-report`. These controls are intentionally absent from the built-in web interface. A new assessment uses the same locked answers and keeps previous scores and report files. Review cloud consent when changing providers. Cloud requests can be billed even after a timeout.
-
-### Use Ollama
-
-1. Install Ollama from its [official website](https://ollama.com/download) for inference on your computer. Direct official-cloud access does not require a local daemon (the model server).
-2. On **Select Model**, choose **Ollama**. Select **Own computer**, normally `http://127.0.0.1:11434`, or **Official cloud**, fixed to `https://ollama.com`. Arbitrary remote and private-network servers are outside this version.
-3. Install your preferred Qwen3.5 model through Ollama and verify its quantization (compressed model format). Qwen3.5-9B Q4_K_M remains the quality preference; 4B Q4_K_M is the explicit speed alternative. The app records the discovered model digest (identity) and quantization; a model name alone does not guarantee either.
-4. A local key is optional. Official-cloud access needs a key. Keys stay in server memory unless you select the operating system's credential vault. For cloud models accessed through a local daemon, run `ollama signin` in your terminal first (entering a key in the app does not sign in the local daemon); text still leaves your computer and requires consent.
-5. Connect, choose a discovered model, and select **Test model**. For Ollama this runs nine fictional checks covering multilingual tasks and rejection of an invented achievement; cloud checks may incur charges. Local output uses an enforced JSON schema (defined data format); cloud output is validated by the application. A cloud model that fails qualification stays blocked. The app checks locality again before generating text. Leave reasoning at **Provider default** unless the model explicitly supports the selected level. The check displays progress out of nine and has a **Stop model test** button. Leaving the page cancels the check; a lost connection stops it after 45 seconds without a status check, and every check has a ten-minute limit.
-6. Save models and continue to the job screen. **Question localization** is available in advanced settings and initially follows your question model. Local Ollama uses a conservative context check because it lacks this app's llama.cpp tokenizer endpoint. If a whole task does not fit, create a connection with a larger explicit context setting or select a suitable model. Answers are never silently shortened.
-
-Automated tests cover the Ollama API and security boundaries. Live model qualification requires your installed model or account; connection success is not a certification of interview quality. Copying this project does not copy Ollama or your credential vault. Reconnect and rediscover models on the new device.
-
-Reports are saved here:
-
-```text
-InterviewWiki/Output/<company>/<opportunity>/Simulations/<run-id>/report.md
-```
-
-Later report revisions preserve earlier versions. Every answer includes feedback and, where available, a finished example supported by your profile. Missing results appear in separate coaching notes; the example does not fill them with invented achievements. Verify the example against your real experience before using it. A partially completed report is marked incomplete; retry missing work. Select Practice again or start the same job in a new ADK run to practise further.
+Stop running simulator servers before maintenance commands:
 
 ```sh
+# Verify saved report manifest and SHA-256 fingerprints
 uv run interview-simulator verify-run <run-id>
-```
 
-This checks the saved report manifest and fingerprints. To move devices, copy the source, private wiki/job data, models if desired, and simulation state. Recreate `.venv` and native programs on the destination; compiled tools and Python environments are not portable. Prefer relative paths in `.env`. Reconnect cloud accounts: project copying does not transfer credential-vault access.
-
-Stop the server before backing up or restoring:
-
-```sh
+# Export / restore private unencrypted ZIP (Portability v2, backward-compatible with v1)
 uv run interview-simulator backup /path/to/private-backup.zip
 uv run interview-simulator restore /path/to/private-backup.zip
+
+# Grant +12 attempts or create a new scoring revision from terminal
+uv run interview-simulator report-allowance <run-id> --confirm
+uv run interview-simulator report-revision <run-id> --confirm   # alias: revise-report
+
+# Permanently delete one run or wipe all saved practice history
+uv run interview-simulator delete-run <run-id>
+uv run interview-simulator clear-history --confirm
 ```
 
-The backup is a **private, unencrypted ZIP** containing databases and practice folders. It excludes keys and provider credential metadata. Copy the wiki preparation files separately. Restore requires empty simulator state and no existing simulation folders; it will not overwrite runs. Before deliberately deleting a run with `delete-run <run-id>`, keep a backup if you might need its answers again.
+- **Backup & Restore:** Portability v2 preserves SQLite Schema v4 (`17` tables including `coaching_sessions`, `coaching_turns`, `career_action_items`), ADK coaching sessions, and `evidence-followups.md`, while still restoring older Portability v1 archives. Backups exclude API keys and settings; copy `InterviewWiki/` job/wiki files separately when moving devices.
+- **Reports location:** `InterviewWiki/Output/<company>/<opportunity>/Simulations/<run-id>/report.md` (with `evidence-followups.md`, manifests, and JSON exports alongside it).
 
-## 3. Key features and how it works
+---
 
-```text
-InterviewSimulator/
-├── agents/interview_practice/       ADK Web chat adapter
-├── src/interview_simulator/
-│   ├── engine.py                    Shared interview and report workflow
-│   ├── adk_runtime.py               ADK interview pauses and model agents
-│   ├── providers/                   Cloud/Ollama requests, discovery, key handling
-│   ├── localization.py              Complete translations and private caches
-│   ├── storage.py                   Answers, versions, scoring locks, call ledger
-│   ├── wiki.py                      Read-only bridge to prepared job packages
-│   ├── speech.py / local_voices.py  Local transcription and playback
-│   ├── report.py / report_view.py   Markdown, safe HTML, validated score charts
-│   └── static/                      Guided browser, theme, translations
-├── InterviewWiki/
-│   ├── PersonalWiki/raw/            Original private resume and portfolio files
-│   ├── PersonalWiki/wiki/           Reviewed source-linked career information
-│   ├── JobDescriptions/             Registered opportunities
-│   └── Output/.../Simulations/      Separate snapshots and reports for each run
-├── .simulator/                      Private databases and non-secret model settings
-├── models/                          Downloaded text and speech models
-├── config/download-manifest.json    Pinned model downloads, checksums, licenses
-├── scripts/                         Setup and synthetic model benchmarks
-├── tests/                           Workflow, security, provider, browser checks
-│   └── fixtures/                    Fictional multilingual reference questions
-└── doc/                             Research, audits, setup, validation evidence
-```
-
-| Component | Purpose |
-|---|---|
-| ADK interview flow | Durable question/answer pauses: the workflow waits for a person, rather than letting a model impersonate them. |
-| Question designer | Optional evidence/focus selection; fixed preparation works without a generation request. |
-| Assessor | Scores five dimensions against a fixed rubric (the scoring rules). The quote must occur exactly in the final confirmed answer. |
-| Career coach | Keeps the saved score intact and writes a finished example from approved facts. Missing results stay in separate advice; proposed actions use future wording. |
-| Summary agent | Optionally prioritizes already validated feedback. It cannot regenerate scores or add new profile claims. |
-| Provider adapter | Handles cloud and native Ollama requests, checks capabilities and validates structured responses. Audio stays local; model changes require an explicit choice. |
-| Local speech | whisper.cpp recognizes a whole recorded answer; OS voices/Piper/Open JTalk read questions. Audio is temporary. |
-| Report renderer | Converts Markdown to sanitized HTML. Tables and bars use validated numbers; generated markup cannot execute scripts or load tracking images. |
+## 7. Architecture & Monorepo Layout
 
 ```mermaid
-flowchart TD
-    A[Prepared wiki package] --> B[Freeze evidence and task model settings]
-    B --> C[ADK asks and pauses]
-    C --> D[Type or locally transcribe and confirm]
-    D --> E[Save answer with revision]
-    E --> F{Ten answers?}
-    F -->|No| G[Fixed next slot or eligible bank selection]
-    G --> C
-    F -->|Yes| H[Review and edit]
-    H --> I[Lock final answer snapshot]
-    I --> J[ADK assessor saves scores]
-    J --> K[Separate ADK coaching and optional priorities]
-    K --> L[Markdown, sanitized HTML, charts, manifests]
+flowchart LR
+    PW["PersonalWiki (OKF v0.2, Source Authority)"] -->|"candidate migrate"| IW["InterviewWiki (Requirements, SWOT, STAR, Claim Ledger)"]
+    IW -->|"Read-Only Snapshot v2 (PII Stripped)"| ENG["InterviewEngine + SQLite v4 (17 Tables)"]
+    ENG -->|"single_turn"| ADK1["LocalAdk (Question Designer, Localizer, Assessor, Coach, Summary)"]
+    ENG -->|"multi-turn chat + 5 read-only tools"| ADK2["CoachRuntime (ADK App + EventsCompactionConfig + Verifier)"]
+    ENG --> UI["FastAPI SPA (54 Routes, Strict CSP, Variant 3 UX)"]
+    ENG --> ADKW["ADK Web (Workflow Command Router)"]
 ```
 
-This is a controlled workflow with separate specialist model tasks. Ordinary Python handles persistence, arithmetic, permissions, and formatting. Models do not receive filesystem tools. Runs freeze task model choices so later settings changes cannot silently change an unfinished evaluation. A per-run attempt budget and saved call ledger bound retries; transport retries may make additional billable requests. Timeouts are not automatically retried because the provider may already have billed them. Usage and dated estimates in provenance are informational; the provider invoice is authoritative.
+```text
+PersonalInterviewSimulator/          # Single privacy-hardened Git monorepo (main)
+├── agents/interview_practice/       # ADK 2.10.0 Workflow chat agent for adk web
+├── src/interview_simulator/
+│   ├── engine.py                    # Shared interview, report, and coaching orchestration
+│   ├── adk_runtime.py               # Durable 10-turn InterviewFlow + single-turn LocalAdk
+│   ├── coach_runtime.py             # Persistent multi-turn CoachRuntime + grounding verifier
+│   ├── coach_tools.py               # 5 pure read-only in-process snapshot/history tools
+│   ├── providers/                   # Local detect, Google/OpenAI/Anthropic/Ollama, credentials
+│   ├── questions.py / selection.py  # 10-question deck, multi-requirement & CJK adaptive selection
+│   ├── coaching.py / evaluation.py  # Role Strategy Brief, 5-dimension rubric, Coaching Contract v4
+│   ├── localization.py              # EN / JA / ZH-Hant localization & numeric/date guards
+│   ├── storage.py                   # SQLite Schema v4 (17 tables, read-only connections)
+│   ├── portability.py               # Portability v2 ZIP backup/restore & cleanup
+│   ├── wiki.py                      # Read-only TOCTOU-guarded Snapshot v2 bridge to InterviewWiki
+│   ├── speech.py / local_voices.py  # Local whisper.cpp ASR + macOS/Windows/Linux TTS
+│   ├── report.py / report_view.py   # Markdown, nh3-sanitized HTML, progress & action-plan views
+│   ├── webapp.py / security.py      # 54-route FastAPI server, strict CSP, CSRF/Origin checks
+│   └── static/                      # Variant 3 Vanilla SPA + Career-Coach UI + 21 local icons
+├── InterviewWiki/                   # Nested editable package (interviewwiki 0.2.1)
+│   ├── src/interviewwiki/           # Candidate migration, opportunity research, Method v1 resumes
+│   ├── schemas/                     # 8 JSON schemas (validated in tests & strict checks)
+│   ├── templates/resume/method-v1/  # Immutable Method v1 resume template
+│   ├── PersonalWiki/                # Private candidate wiki (gitignored raw/ and wiki/)
+│   ├── JobDescriptions/             # Private opportunity inputs (gitignored)
+│   └── Output/                      # Generated packages and Simulations/<run-id>/ (gitignored)
+├── config/
+│   ├── download-manifest.json       # Pinned Hugging Face models & SHA-256 checksums
+│   └── model-pricing.json           # Versioned provider pricing metadata
+├── scripts/                         # Cross-platform setup & local benchmark scripts
+├── tests/                           # Simulator Python + Node CJS browser suites
+└── doc/                             # Research plans, setup guides, and validation evidence
+```
 
-## 4. Troubleshooting
+---
+
+## 8. Clean Monorepo GitHub Sync & Offline Verification
+
+`PersonalInterviewSimulator/` tracks both the simulator and `InterviewWiki/` source code in one clean Git repository (`main`) while `.gitignore` excludes every private or large binary directory:
+
+- **Excluded by `.gitignore`:** `.env`, `.env.*` (except `.env.example`), `.simulator/`, `.venv/`, `InterviewWiki/.venv/`, `InterviewWiki/PersonalWiki/.venv/`, `models/`, `*.gguf`, `*.sqlite`, `*.sqlite-*`, `InterviewWiki/PersonalWiki/raw/`, `InterviewWiki/PersonalWiki/wiki/`, `InterviewWiki/PersonalWiki/.llmwiki/`, `InterviewWiki/.interviewwiki/`, `InterviewWiki/JobDescriptions/`, and `InterviewWiki/Output/`.
+- **Before pushing to a new GitHub remote:** verify no private paths are tracked:
+
+```sh
+git status --short
+git ls-files | rg "PersonalWiki/(raw|wiki)|Output/|JobDescriptions/|\.simulator/|\.env$|gguf|sqlite"
+```
+
+### Offline Development Checks
+
+Run from `PersonalInterviewSimulator/` (no live models, API keys, or microphones required):
+
+```sh
+# 1. Lint & formatting (outer simulator + InterviewWiki)
+.venv/bin/ruff check src agents scripts tests InterviewWiki/src InterviewWiki/tests
+.venv/bin/ruff format --check src agents scripts tests
+
+# 2. Typechecking
+.venv/bin/mypy src agents
+.venv/bin/mypy --config-file InterviewWiki/pyproject.toml InterviewWiki/src
+
+# 3. Offline unit & browser-logic tests
+.venv/bin/pytest -m "not model and not hardware"
+InterviewWiki/.venv/bin/pytest InterviewWiki/tests
+node tests/browser_state.cjs
+node tests/browser_voice.cjs
+```
+
+Physical device and live-provider checks are tracked separately in [current validation and timings](doc/DURABILITY_IMPLEMENTATION_AND_VALIDATION.md), [local voice setup](doc/installation/LOCAL_VOICE_SETUP.md), and [the provider and shutdown audit](doc/PROVIDER_AND_SHUTDOWN_FIXES.md).
+
+---
+
+## 9. Troubleshooting
 
 | Problem | What to check |
 |---|---|
-| No ready jobs | Run `jobs`. Finish PersonalWiki strict review, migrate candidate facts, and strictly validate/finalize the full InterviewWiki package. Registration alone is insufficient. |
-| Setup cannot find uv | Install uv from its official guide, reopen the terminal, and rerun the preview command. |
-| Python setup asks for Rust or OpenSSL on Intel Mac | Install the build prerequisites above and rerun. The current lock uses a source build of `cryptography` on Intel Mac; newer supported architectures may use prebuilt packages. |
-| Native tools still missing / setup exit 2 | Install the required platform tools or rerun with `--install-native`. On Windows, verify the compiler and FFmpeg on `PATH`. See the voice guide. |
-| Download fails or checksum differs | Retry an interrupted download. Move aside a mismatched existing file; do not bypass checksum verification. Check free disk space and network access to Hugging Face. |
-| Existing `.env` still points to 9B after installing 4B | Setup preserves your settings. Edit the GGUF path explicitly, then restart the model and interview servers. |
-| Local endpoint unavailable | Start `uv run interview-simulator local-server`; check port 8081 and the loopback URL. The guided browser itself can start without Qwen. |
-| Loaded model differs from configured GGUF | Use the same file for `.env` and llama.cpp. Keep the scoring model unchanged within a run. Start a fresh run after switching models. |
-| Voice buttons disabled or silent | Run `doctor` and actual `voice-test` samples. Verify FFmpeg, whisper-cli, multilingual small, and the selected local voice. Restart after installing voices; typed answers remain available. |
-| Microphone permission stalls | Allow this local address in Safari/Chrome/Edge and your OS microphone settings. Press Stop audio / cancel if a prompt stalls. Embedded browsers may lack microphone support. |
-| Recognition mistakes | Correct the text before confirming. Speak one answer at a time, reduce background noise, and verify the interview language. Each recording segment is limited to three minutes and 20 MB. **Extend recording** appends another segment to your edited answer; **Record answer** replaces it only after successful transcription. A countdown shows the current segment’s remaining time. The confirmed answer is limited to 6,000 characters; an over-limit draft stays visible for editing. The report’s raw-recognition field records the last segment at initial submission, separately from the combined corrected answer. Later answer edits preserve that original recognition record. |
-| Cloud key rejected / quota exhausted | Reconnect the selected provider, check API permissions and billing, and refresh models. Keys from a chat subscription may not provide API access. |
-| Unknown model cannot be saved | Run its synthetic schema test. A listed model may not support structured text or your selected reasoning effort. Use provider defaults if unsure. |
-| OS vault unavailable | Use a session-only key. Unlock/configure the native credential vault; plaintext key-storage backends are rejected. |
-| Copied project cannot access saved keys | This is expected. Reconnect on the new device/copy; vault identity is tied to its installation. |
-| Answer changed in another tab | Reload and review the canonical answer. Stale revisions are rejected. Keep one active browser tab for editing. |
-| Earlier answer is read-only | Scoring has started. Stop/resume report work if needed; practise again in a new run to change answers. |
-| Paused interview cannot start another job | Resume saved practice, or cancel the old run before starting another. |
-| Preparation failed | Retry after checking the model connection/context, or choose native fixed questions. No greeting or scoring question appears before preparation is ready. |
-| Provider quota or rate limit | Wait for the displayed delay and check the account. Resume missing report tasks; completed scores remain saved. |
-| Ollama model blocked | Run `ollama signin` when using cloud models through your local daemon. Refresh models, choose **Provider default** reasoning, and run **Test model**. Follow the progress counter; Stop model test cancels it. |
-| Selected AI unavailable or quota exhausted | Switch to a local model or another provider. During question preparation, cancel the interview to unlock setup, then start again. If report generation failed, stop any remaining report work, change the saved model plan, and use the `report-revision` terminal command below. Saved answers remain available. HTTP 503 means the provider was temporarily unavailable; it is different from HTTP 429 (rate or quota limit). |
-| Ctrl+C previously left work running | Use the updated launcher. It allows five seconds for active HTTP requests, then cancels unfinished work and reaps its native child processes. Stop a separately launched local model server in its own terminal too. |
-| Old interview after reload | Startup now opens a clean connection screen. Choose Resume under Saved interviews. Cancelled runs are history only. |
-| Report slow or interrupted | Intel CPU scoring can take many minutes. Check saved progress and resume unfinished report work. Validated scores are not recalculated. A timeout may still be billed. |
-| Model-call budget reached | Review the saved partial report, then use `report-allowance RUN_ID --confirm` with the simulator stopped. A new assessment with changed models creates another version using the same locked answers. |
-| HTTP 403 after restarting | Reload the page at `127.0.0.1`. The local request token changes when the server restarts. |
-| Second interface will not start | Stop the other server with Ctrl+C. An exclusive lease prevents simultaneous writers. |
-| Restore refuses to overwrite state | Restore into an empty copy with matching wiki/job preparation. Preserve the original backup. |
-
-Development checks use `uv sync --locked --group dev`, then `uv run pytest -q`, `uv run ruff check src agents tests scripts`, `uv run ruff format --check src agents tests scripts`, and `uv run mypy src/interview_simulator --follow-imports=silent --check-untyped-defs`. JavaScript checks are `node --check` for each static script, `node tests/browser_state.cjs`, and `node tests/browser_voice.cjs`. Physical device and paid live-provider checks are tracked separately in [current validation](doc/DURABILITY_IMPLEMENTATION_AND_VALIDATION.md).
-
-### Clear all saved interviews
-
-Stop both simulator interfaces first, then run `uv run interview-simulator clear-history --confirm`. This permanently removes interview sessions, answers, reports, question-bank learning, translation caches, and history database backups in this installation. Your PersonalWiki, registered job packages, models, and provider settings are kept. Use this only when you want an empty practice history.
-
-The [provider and shutdown audit](doc/PROVIDER_AND_SHUTDOWN_FIXES.md) records the October 2 fixes and validation.
-
-### Updated workspace and report completion
-
-The six pages are **Get started → Select Model → Select Job Interview → Start Interview → Review your answers → Interview report**. Provider connection controls and one main model selector are together on Select Model. Local model guidance explains how to set the following values in this installation's `.env` file (do not overwrite unrelated settings):
-
-```dotenv
-INTERVIEW_SIMULATOR_GGUF=models/primary/Qwen3.5-9B-Q4_K_M.gguf
-INTERVIEW_SIMULATOR_WHISPER_MODEL=models/whisper/ggml-small.bin
-INTERVIEW_SIMULATOR_TTS_BACKEND=auto
-```
-
-Then run `uv run interview-simulator local-server` in a separate terminal in the project folder. Setting these values in `.env` works across supported platforms and avoids shell-specific assignment errors. Choose your cloud provider instead if all selected text tasks will use cloud AI.
-
-**Saved interviews now live on Interview report.** Cancelled interviews are hidden there but remain stored for administrative access. Open a saved report or explicitly resume an unfinished interview; the app never automatically resumes one after reload. Cancel or finish an active interview before opening another saved interview.
-
-Every newly finalized report requires **ten validated, personalized examples**, including examples for skipped questions (which still score zero). The report shows separate counts for scores and examples. An incomplete report is labelled **Draft**, including its exported content. Resume unfinished report continues only missing work; completed scores remain unchanged. Generic placeholders do not count as examples. The coach separates candidate facts, company/job evidence, proposed approaches, suggested motivations, interviewer questions, and connecting wording. Unsupported achievements remain prohibited. Existing test reports are not automatically regenerated.
-
-The Ollama qualification contract has changed. Previously qualified models need the updated nine-task check, which now includes natural motivation wording in English, Japanese, and Traditional Chinese. This is a compatibility check, not a guarantee of coaching quality.
-
-### Advanced report recovery in a terminal
-
-Stop simulator servers before running either command. Use the run ID shown by ADK `jobs` or the saved simulation folder name:
-
-```sh
-uv run interview-simulator report-allowance RUN_ID --confirm
-uv run interview-simulator report-revision RUN_ID --confirm
-# If the saved model configuration uses cloud text:
-uv run interview-simulator report-revision RUN_ID --confirm --allow-cloud-text
-```
-
-The first command adds twelve permitted task attempts; it does not increase provider quota. The second creates a separate assessment using current saved model settings. Neither automatically generates a report. Restart the simulator, open the saved interview on Interview report, and explicitly resume report generation. Cloud credentials are loaded from the operating-system vault or a hidden prompt; keys must not be placed in command arguments. The existing ADK chat commands remain available.
+| No ready jobs | Run `uv run interview-simulator jobs`. Finish `PersonalWiki` strict review, run `interviewwiki candidate migrate`, and strictly validate & finalize the `InterviewWiki` package. |
+| Setup cannot find `uv` | Install `uv` from its official guide, reopen your terminal, and rerun `--dry-run`. |
+| Python setup asks for Rust or OpenSSL on Intel Mac | Run `xcode-select --install` and `brew install openssl@3 rust pkgconf`, then rerun setup. |
+| Local model not detected | Start `uv run interview-simulator local-server` (port `8081`) or your shared Option A `llama-server` (`8080`), then click **Refresh models** on Step 2. Check `.env` `INTERVIEW_SIMULATOR_MODEL_URL` if using another loopback port. |
+| Google API key rejected (`AUTHENTICATION_FAILED`) | Step 2 now shows the exact Google error (`API_KEY_INVALID`, `SERVICE_DISABLED`, or referrer/IP restriction). Check your key in Google AI Studio; chat subscriptions do not grant API access. |
+| Network / proxy error connecting to cloud provider | Cloud HTTPS calls honor your OS/terminal proxy variables (`HTTP_PROXY`/`HTTPS_PROXY`). Check internet, VPN/proxy, or TLS certificates. |
+| Voice buttons disabled or silent | Run `uv run interview-simulator doctor` and `voice-test`. Verify `ffmpeg`, `whisper-cli`, multilingual `ggml-small.bin`, and installed OS/Piper voices. Typed answers work anytime. |
+| Recognition mistakes | Edit the transcript before confirming. Each recording segment is capped at 3 minutes / 20 MB; **Extend recording** appends segments, while **Record answer** replaces after transcription. Confirmed answers max out at 6,000 characters. |
+| Report paused by call budget (`CALL_BUDGET`) | Click **Grant +12 calls & resume** directly in Step 6, or run `report-allowance RUN_ID --confirm` from terminal while servers are stopped. |
+| Provider rate limit or outage (`429` / `503`) | Wait for the displayed cooldown and click **Resume unfinished report**. Completed scores stay saved; timeouts are never auto-retried. |
+| Career Coach marks a claim `unverified-in-personalwiki` | The model mentioned a fact or number missing from your confirmed Snapshot v2. Open `Simulations/<run-id>/evidence-followups.md` to verify and add real evidence via `PersonalWiki` and `interviewwiki candidate migrate`. |
+| HTTP `403` after restarting server | Reload `http://127.0.0.1:8765` so the browser picks up the new per-server `X-Interview-Token`. |
+| Second interface will not start | Stop the other server (`serve` or `serve-adk`) with `Ctrl+C`; `.simulator/server.lock` enforces one writer at a time. |
+| Ollama model blocked | Run `ollama signin` for cloud models via a local daemon, leave reasoning at **Provider default**, and run **Test model** (`9/9` checks). |

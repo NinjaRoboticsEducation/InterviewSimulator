@@ -191,9 +191,7 @@ def make_fixed_questions(snapshot: dict[str, Any], locale: str) -> list[Question
             bound_sources = (str(source["source_id"]),)
             if len(str(source["excerpt"])) <= 1800:
                 excerpt = _clean_clause(source["excerpt"]) if index == 9 else str(source["excerpt"]).strip()
-                text = EVIDENCE_PROMPTS[locale][index].format(
-                    company=snapshot["company"], research=excerpt
-                )
+                text = EVIDENCE_PROMPTS[locale][index].format(company=snapshot["company"], research=excerpt)
         result.append(
             Question(
                 f"q-{index + 1:02d}",

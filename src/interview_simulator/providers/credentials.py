@@ -75,9 +75,7 @@ class Credentials:
                 if isinstance(raw_inst, str) and re.fullmatch(r"[a-f0-9]{32}", raw_inst):
                     installation_id = raw_inst
             if installation_id is not None:
-                if value.get("installation") == installation_id and isinstance(
-                    value.get("remembered"), list
-                ):
+                if value.get("installation") == installation_id and isinstance(value.get("remembered"), list):
                     if value.get("device") != installation_id:
                         value = {**value, "device": installation_id}
                         save_private_json(self.path, value)

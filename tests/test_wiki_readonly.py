@@ -139,9 +139,7 @@ def test_inspect_corrupted_manifest_and_updated_migration_hint(
     assert any("unreadable or invalid JSON" in reason for reason in corrupted.reasons)
 
 
-def test_inspect_rejects_symlinked_manifest_and_opportunity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_inspect_rejects_symlinked_manifest_and_opportunity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     wiki = _make_minimal_wiki(tmp_path)
     service = InterviewWikiService(wiki)
     service.initialize()
@@ -155,7 +153,9 @@ def test_inspect_rejects_symlinked_manifest_and_opportunity(
         },
     )
     outside = tmp_path / "outside.json"
-    outside.write_text(json.dumps({"task_kind": "full-package", "completed_at": "2026-01-01T00:00:00Z"}), encoding="utf-8")
+    outside.write_text(
+        json.dumps({"task_kind": "full-package", "completed_at": "2026-01-01T00:00:00Z"}), encoding="utf-8"
+    )
     manifest_path = wiki / f"Output/{ref}/Reports/run-manifest.json"
     manifest_path.symlink_to(outside)
 
@@ -163,9 +163,7 @@ def test_inspect_rejects_symlinked_manifest_and_opportunity(
         WikiAdapter(wiki).inspect(ref)
 
 
-def test_list_opportunities_computes_candidate_status_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_list_opportunities_computes_candidate_status_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     wiki = _make_minimal_wiki(tmp_path)
     service = InterviewWikiService(wiki)
     service.initialize()
@@ -254,14 +252,16 @@ def test_simulator_snapshot_reads_valid_package_without_writes(
     # Populate all PII contact fields on disk to verify Snapshot v2 strips 100% of them
     resume_path = wiki / f"Output/{ref}/Evidence/resume-content.json"
     resume_data = json.loads(resume_path.read_text(encoding="utf-8"))
-    resume_data["candidate"].update({
-        "email": "private@example.test",
-        "phone": "+81-90-1234-5678",
-        "website": "https://example.test/candidate",
-        "linkedin": "https://linkedin.com/in/candidate",
-        "youtube": "https://youtube.com/@candidate",
-        "location": "Tokyo, Japan",
-    })
+    resume_data["candidate"].update(
+        {
+            "email": "private@example.test",
+            "phone": "+81-90-1234-5678",
+            "website": "https://example.test/candidate",
+            "linkedin": "https://linkedin.com/in/candidate",
+            "youtube": "https://youtube.com/@candidate",
+            "location": "Tokyo, Japan",
+        }
+    )
     resume_path.write_text(json.dumps(resume_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     service.resume_render(ref)
     service.manifest_finalize(ref)
@@ -273,17 +273,13 @@ def test_simulator_snapshot_reads_valid_package_without_writes(
         lambda config, allow_uv=False: {"personal_wiki": {"strict_lint": "passed"}, "current": True},
     )
     before = {
-        path.relative_to(wiki).as_posix(): sha256_file(path)
-        for path in wiki.rglob("*")
-        if path.is_file()
+        path.relative_to(wiki).as_posix(): sha256_file(path) for path in wiki.rglob("*") if path.is_file()
     }
     adapter = WikiAdapter(wiki)
     assert adapter.inspect(ref).ready
     snapshot = adapter.snapshot(ref)
     after = {
-        path.relative_to(wiki).as_posix(): sha256_file(path)
-        for path in wiki.rglob("*")
-        if path.is_file()
+        path.relative_to(wiki).as_posix(): sha256_file(path) for path in wiki.rglob("*") if path.is_file()
     }
     assert snapshot["snapshot_version"] == 2
     assert snapshot["reference"] == ref
