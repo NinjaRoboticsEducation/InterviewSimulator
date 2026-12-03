@@ -126,7 +126,7 @@ class InterviewEngine:
 
     @property
     def coach(self):
-        if self._coach is None:
+        if getattr(self, "_coach", None) is None:
             from .coach_runtime import CoachRuntime
 
             self._coach = CoachRuntime(self.settings, self.providers, store=self.store)
