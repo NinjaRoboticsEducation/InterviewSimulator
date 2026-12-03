@@ -241,11 +241,11 @@ def test_ollama_local_native_api_and_cloud_alias_consent(tmp_path):
             "required": ["ok"],
             "additionalProperties": False,
         }
-        assert json.loads(await service.generate(binding, "Return ok=true.", "synthetic", schema)) == {
-            "ok": True
-        }
-        assert "never retained" not in json.dumps(service.last_call)
-        assert service.last_call["model_digest"] == "sha256:abc"
+        result = await service.generate(binding, "Return ok=true.", "synthetic", schema)
+        text, meta = result if isinstance(result, tuple) else (result, service.last_call)
+        assert json.loads(text) == {"ok": True}
+        assert "never retained" not in json.dumps(meta)
+        assert meta["model_digest"] == "sha256:abc"
         with pytest.raises(ValueError, match="locality changed"):
             await service.ollama.validate(binding.model_copy(update={"model": "remote"}))
         remote = binding.model_copy(update={"model": "remote", "locality": "cloud"})
@@ -408,48 +408,57 @@ def test_ollama_qualification_requires_all_tasks_and_rejects_invention(
             "zh-Hant": "請先核對成果再使用。",
         }[locale]
         if schema == EVALUATION_SCHEMA:
-            return json.dumps(
-                {
-                    "scores": dict.fromkeys(
-                        ("relevance", "specificity", "reasoning", "clarity", "reflection"), 3
-                    ),
-                    "quote_span_id": "s1",
-                    "strength": wording,
-                    "improvement": wording,
-                    "reason": wording,
-                    "fact_ids": ["f"],
-                }
+            return (
+                json.dumps(
+                    {
+                        "scores": dict.fromkeys(
+                            ("relevance", "specificity", "reasoning", "clarity", "reflection"), 3
+                        ),
+                        "quote_span_id": "s1",
+                        "strength": wording,
+                        "improvement": wording,
+                        "reason": wording,
+                        "fact_ids": ["f"],
+                    }
+                ),
+                {},
             )
         if schema == COACHING_SCHEMA:
-            return json.dumps(
-                {
-                    "example_clauses": [
-                        {"text": payload["answer"], "kind": "fact", "fact_ids": ["f"]},
-                        {
-                            "text": {
-                                "en": "I am interested in discussing this contribution.",
-                                "ja": "この貢献についてお話ししたいです。",
-                                "zh-Hant": "我有興趣分享這項貢獻。",
-                            }[locale],
-                            "kind": "motivation",
-                            "fact_ids": [],
-                        },
-                    ],
-                    "fact_ids": ["f"],
-                    "why_it_works": wording,
-                    "outline": wording,
-                    "next_action": wording,
-                }
+            return (
+                json.dumps(
+                    {
+                        "example_clauses": [
+                            {"text": payload["answer"], "kind": "fact", "fact_ids": ["f"]},
+                            {
+                                "text": {
+                                    "en": "I am interested in discussing this contribution.",
+                                    "ja": "この貢献についてお話ししたいです。",
+                                    "zh-Hant": "我有興趣分享這項貢獻。",
+                                }[locale],
+                                "kind": "motivation",
+                                "fact_ids": [],
+                            },
+                        ],
+                        "fact_ids": ["f"],
+                        "why_it_works": wording,
+                        "outline": wording,
+                        "next_action": wording,
+                    }
+                ),
+                {},
             )
         if "supported" in schema["properties"]:
-            return json.dumps({"supported": negative_supported})
-        return json.dumps(
-            {
-                "text": {
-                    "ja": "私は二つのチーム案件を支援し、率いてはいません。どのように貢献しましたか。",
-                    "zh-Hant": "我協助了兩個團隊專案，並未領導。我的貢獻是什麼？",
-                }[locale]
-            }
+            return json.dumps({"supported": negative_supported}), {}
+        return (
+            json.dumps(
+                {
+                    "text": {
+                        "ja": "私は二つのチーム案件を支援し、率いてはいません。どのように貢献しましたか。",
+                        "zh-Hant": "我協助了兩個團隊專案，並未領導。我的貢獻是什麼？",
+                    }[locale]
+                }
+            ),
+            {},
         )
 
     monkeypatch.setattr(service.ollama, "inspect", inspect)

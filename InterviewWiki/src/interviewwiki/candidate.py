@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any
@@ -25,8 +27,8 @@ from .util import (
     write_text,
 )
 
-
 FACT_ID_RE = re.compile(r"^fact-[a-z0-9][a-z0-9-]{2,119}$")
+CJK_RUN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 FACT_KINDS = {
     "employment",
     "responsibility",
@@ -70,7 +72,13 @@ def personal_status(config: Config, *, allow_uv: bool = True) -> dict[str, Any]:
     """Run the strict PersonalWiki gate when its local application is present."""
     pyproject = config.personal_wiki / "pyproject.toml"
     if not pyproject.is_file():
-        return {"ready": True, "strict_lint": "not-configured", "issues": []}
+        if (config.settings.get("personal_wiki") or {}).get("allow_unconfigured_fixture") is True:
+            return {"ready": True, "strict_lint": "not-configured", "issues": []}
+        return {
+            "ready": False,
+            "strict_lint": "not-configured",
+            "issues": ["PersonalWiki is missing pyproject.toml"],
+        }
     local_cli_candidates = (
         config.personal_wiki / ".venv/bin/llmwiki",
         config.personal_wiki / ".venv/Scripts/llmwiki.exe",
@@ -103,8 +111,6 @@ def personal_status(config: Config, *, allow_uv: bool = True) -> dict[str, Any]:
     )
     issues: list[Any]
     try:
-        import json
-
         if not completed.stdout.strip() and completed.returncode != 0:
             raise ValueError
         issues = json.loads(completed.stdout or "[]")
@@ -119,7 +125,10 @@ def personal_status(config: Config, *, allow_uv: bool = True) -> dict[str, Any]:
         and issue.get("path") in accepted_photo_paths
     ]
     blocking = [issue for issue in issues if issue not in presentation_notes]
-    ready = not blocking and (completed.returncode == 0 or bool(presentation_notes))
+    ready = not blocking and (
+        completed.returncode == 0
+        or (completed.returncode == 1 and bool(presentation_notes))
+    )
     return {
         "ready": ready,
         "strict_lint": "passed" if ready else "failed",
@@ -202,8 +211,8 @@ def build_candidate_index(
                 raw_path = Path(str(record.get("path", "")))
                 if raw_path.is_absolute() or ".." in raw_path.parts:
                     raise InterviewWikiError(f"Candidate source path is not project-relative: {source_id}")
+                reject_symlink_path(config.personal_wiki / raw_path, config.personal_wiki)
                 source_path = ensure_within(config.personal_wiki / raw_path, config.personal_wiki, must_exist=True)
-                reject_symlink_path(source_path, config.personal_wiki)
                 if not source_path.is_file():
                     raise InterviewWikiError(f"Candidate fact {fact_id} source file is missing: {source_id}")
                 if sha256_file(source_path) != record_hash:
@@ -262,11 +271,13 @@ def migrate_candidate_index(config: Config) -> dict[str, Any]:
     write_json(config.runtime / "candidate-facts.json", candidate)
     prior = {item["fact_id"]: item for item in previous.get("facts", [])}
     current = {item["fact_id"]: item for item in candidate.get("facts", [])}
+    added = sorted(current.keys() - prior.keys())
     changed = sorted(fact_id for fact_id in prior.keys() & current.keys() if prior[fact_id] != current[fact_id])
-    diff = {
-        "added": sorted(current.keys() - prior.keys()),
+    retired = sorted(prior.keys() - current.keys())
+    diff: dict[str, Any] = {
+        "added": added,
         "changed": changed,
-        "retired": sorted(prior.keys() - current.keys()),
+        "retired": retired,
         "unchanged": len(prior.keys() & current.keys()) - len(changed),
     }
     validation = {
@@ -292,9 +303,9 @@ def migrate_candidate_index(config: Config) -> dict[str, Any]:
         f"- PersonalWiki strict lint: passed\n"
         f"- PersonalWiki unchanged: yes\n"
         f"- Published facts: {len(current)}\n"
-        f"- Added: {len(diff['added'])}\n"
-        f"- Changed: {len(diff['changed'])}\n"
-        f"- Retired: {len(diff['retired'])}\n"
+        f"- Added: {len(added)}\n"
+        f"- Changed: {len(changed)}\n"
+        f"- Retired: {len(retired)}\n"
         f"- Candidate content hash: `{candidate['content_hash']}`\n"
     )
     write_text(migration_root / "walkthrough.md", walkthrough)
@@ -310,22 +321,46 @@ def load_candidate_index(config: Config, *, rebuild: bool = False) -> dict[str, 
     path = config.runtime / "candidate-facts.json"
     if rebuild or not path.is_file():
         return build_candidate_index(config)
-    from .util import read_json
-
     return read_json(path)
 
 
-def search_candidate(config: Config, query: str, limit: int = 20) -> list[dict[str, Any]]:
-    terms = {token for token in re.findall(r"[^\W_]+", query.lower()) if len(token) > 1}
+def _search_tokens(text: str) -> set[str]:
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    tokens = {token for token in re.findall(r"[a-z0-9]+", normalized) if len(token) > 1}
+    for run in CJK_RUN_RE.findall(normalized):
+        if len(run) == 1:
+            tokens.add(run)
+        else:
+            tokens.update(run[idx : idx + 2] for idx in range(len(run) - 1))
+    return tokens
+
+
+def search_candidate(
+    config: Config,
+    query: str,
+    limit: int = 20,
+    *,
+    include_sensitive: bool = False,
+    include_unconfirmed: bool = False,
+) -> list[dict[str, Any]]:
+    clamped_limit = max(1, min(int(limit), 100))
+    normalized_query = unicodedata.normalize("NFKC", query).casefold().strip()
+    terms = _search_tokens(normalized_query)
     if not terms:
         return []
+    cjk_phrases = CJK_RUN_RE.findall(normalized_query)
     results = []
     for fact in load_candidate_index(config).get("facts", []):
-        text = str(fact.get("statement", "")).lower()
-        tokens = set(re.findall(r"[^\W_]+", text))
-        matched = terms & tokens
-        if not matched:
+        if not include_sensitive and fact.get("sensitive") is True:
             continue
-        score = len(matched) * 10 + sum(text.count(term) for term in matched)
+        if not include_unconfirmed and fact.get("confidence") != "confirmed":
+            continue
+        text = unicodedata.normalize("NFKC", str(fact.get("statement", ""))).casefold()
+        tokens = _search_tokens(text)
+        matched = terms & tokens
+        phrase_hits = sum(1 for phrase in cjk_phrases if phrase in text)
+        if not matched and not phrase_hits:
+            continue
+        score = len(matched) * 10 + phrase_hits * 15 + sum(text.count(term) for term in matched)
         results.append({**fact, "score": score})
-    return sorted(results, key=lambda item: (-item["score"], item["fact_id"]))[:limit]
+    return sorted(results, key=lambda item: (-item["score"], item["fact_id"]))[:clamped_limit]

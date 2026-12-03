@@ -146,19 +146,29 @@ class Store:
                 db.execute(
                     "CREATE UNIQUE INDEX IF NOT EXISTS preparation_request ON runs(request_id) WHERE request_id IS NOT NULL"
                 )
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS runs_opportunity_locale ON runs(opportunity, locale, created_at, run_id)"
+                )
                 db.execute("PRAGMA user_version=3")
 
     @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        private_database(self.path)
+    def connect(self, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
+        if not readonly:
+            private_database(self.path)
         db = sqlite3.connect(self.path, timeout=15)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA busy_timeout=15000")
         try:
-            db.execute("BEGIN IMMEDIATE")
-            yield db
-            db.commit()
+            if readonly:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN DEFERRED")
+                yield db
+                db.rollback()
+            else:
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+                db.commit()
         except BaseException:
             db.rollback()
             raise
@@ -214,7 +224,7 @@ class Store:
             )
 
     def get_run(self, run_id: str) -> dict[str, Any]:
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
             row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
             if row is None:
                 raise KeyError(run_id)
@@ -260,7 +270,7 @@ class Store:
         return result
 
     def list_runs(self) -> list[dict]:
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
             return [
                 dict(row)
                 for row in db.execute(
@@ -269,14 +279,14 @@ class Store:
             ]
 
     def recent_run(self) -> str | None:
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
             row = db.execute(
                 "SELECT run_id FROM runs ORDER BY created_at DESC, run_id DESC LIMIT 1"
             ).fetchone()
         return str(row[0]) if row else None
 
     def active_run(self) -> str | None:
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
             row = db.execute(
                 "SELECT run_id FROM runs WHERE status IN ('active','paused','preparing','ready') ORDER BY created_at LIMIT 1"
             ).fetchone()
@@ -484,6 +494,7 @@ class Store:
                 "UPDATE answers SET text=?,skipped=?,input_mode='text' WHERE run_id=? AND ordinal=?",
                 (text, int(skipped), run_id, ordinal),
             )
+            db.execute("DELETE FROM recognitions WHERE run_id=? AND ordinal=?", (run_id, ordinal))
             db.execute("UPDATE runs SET revision=revision+1 WHERE run_id=?", (run_id,))
         return payload
 
@@ -613,7 +624,7 @@ class Store:
             )
 
     def request_run(self, request_id: str) -> str | None:
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
             row = db.execute("SELECT run_id FROM runs WHERE request_id=?", (request_id,)).fetchone()
         return row[0] if row else None
 
@@ -775,7 +786,7 @@ class Store:
         self, opportunity: str, locale: str, hashes: dict[str, str]
     ) -> list[dict[str, Any]]:
         """Only actually presented historical questions bound to exactly the current preparation."""
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
             rows = db.execute(
                 "SELECT r.snapshot_json, r.questions_json, p.ordinal FROM presentations p "
                 "JOIN runs r ON r.run_id=p.run_id WHERE r.opportunity=? AND r.locale=? AND p.status='displayed' "
@@ -822,23 +833,37 @@ class Store:
 
     def practice_profile(self, opportunity: str, locale: str) -> dict[str, Any]:
         """Rebuildable observations; history never changes the scoring rubric."""
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
+            run_count_row = db.execute(
+                "SELECT COUNT(*) FROM runs WHERE opportunity=? AND locale=? AND status!='cancelled'",
+                (opportunity, locale),
+            ).fetchone()
+            run_count = int(run_count_row[0]) if run_count_row else 0
             rows = db.execute(
-                "SELECT run_id FROM runs WHERE opportunity=? AND locale=? ORDER BY created_at, run_id",
+                "SELECT r.run_id, r.questions_json, e.ordinal, e.payload_json, a.skipped "
+                "FROM runs r "
+                "JOIN evaluations e ON e.run_id=r.run_id "
+                "JOIN answers a ON a.run_id=e.run_id AND a.ordinal=e.ordinal "
+                "WHERE r.opportunity=? AND r.locale=? "
+                "ORDER BY r.created_at, r.run_id, e.ordinal",
                 (opportunity, locale),
             ).fetchall()
         categories: dict[str, dict[str, Any]] = {}
+        questions_cache: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
-            run = self.get_run(row["run_id"])
-            answers = {item["ordinal"]: item for item in run["answers"]}
-            for ordinal, evaluation in run["evaluations"].items():
-                if "score" not in evaluation:
-                    continue
-                category = run["questions"][ordinal - 1]["category"]
-                item = categories.setdefault(category, {"assessed": 0, "skipped": 0, "scores": []})
-                item["assessed"] += 1
-                item["skipped"] += int(answers[ordinal]["skipped"])
-                item["scores"].append(float(evaluation["score"]))
+            evaluation = json.loads(row["payload_json"])
+            if "score" not in evaluation:
+                continue
+            run_id = row["run_id"]
+            questions = questions_cache.get(run_id)
+            if questions is None:
+                questions = json.loads(row["questions_json"])
+                questions_cache[run_id] = questions
+            category = questions[int(row["ordinal"]) - 1]["category"]
+            item = categories.setdefault(category, {"assessed": 0, "skipped": 0, "scores": []})
+            item["assessed"] += 1
+            item["skipped"] += int(row["skipped"])
+            item["scores"].append(float(evaluation["score"]))
         summary = {}
         for category, item in categories.items():
             summary[category] = {
@@ -847,4 +872,4 @@ class Store:
                 "average": round(sum(item["scores"]) / len(item["scores"]), 1),
                 "latest": item["scores"][-1],
             }
-        return {"opportunity": opportunity, "locale": locale, "runs": len(rows), "categories": summary}
+        return {"opportunity": opportunity, "locale": locale, "runs": run_count, "categories": summary}

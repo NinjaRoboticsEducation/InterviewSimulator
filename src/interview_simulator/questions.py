@@ -104,6 +104,10 @@ def validate_questions(
             raise ValueError("Question references unknown company source")
 
 
+def _clean_clause(value: Any) -> str:
+    return str(value).strip().rstrip(".?!。？！")
+
+
 def make_fixed_questions(snapshot: dict[str, Any], locale: str) -> list[Question]:
     """A safe baseline sequence. Prepared evidence shapes the role/company wording."""
     if locale not in LOCALES:
@@ -150,7 +154,9 @@ def make_fixed_questions(snapshot: dict[str, Any], locale: str) -> list[Question
     for index, template in enumerate(PROMPTS[locale]):
         category = CATEGORIES[index // 2]
         text = template.format(
-            role=snapshot["role"], company=snapshot["company"], requirement=chosen["statement"]
+            role=snapshot["role"],
+            company=snapshot["company"],
+            requirement=_clean_clause(chosen["statement"]),
         )
         fact_position = index if category == "personal" else index - 4
         bound_facts = (
@@ -167,8 +173,9 @@ def make_fixed_questions(snapshot: dict[str, Any], locale: str) -> list[Question
             source = trusted_research[(index - 8) % len(trusted_research)]
             bound_sources = (str(source["source_id"]),)
             if len(str(source["excerpt"])) <= 1800:
+                excerpt = _clean_clause(source["excerpt"]) if index == 9 else str(source["excerpt"]).strip()
                 text = EVIDENCE_PROMPTS[locale][index].format(
-                    company=snapshot["company"], research=str(source["excerpt"]).strip()
+                    company=snapshot["company"], research=excerpt
                 )
         result.append(
             Question(

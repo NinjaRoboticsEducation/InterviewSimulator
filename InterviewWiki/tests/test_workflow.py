@@ -364,3 +364,250 @@ def test_config_rejects_absolute_paths(project: Path) -> None:
 
     with pytest.raises(ConfigurationError, match="project-relative"):
         Config.load(project)
+
+
+def test_validation_catches_star_and_fullwidth_unsupported_numbers(
+    prepared: tuple[Path, InterviewWikiService, str],
+) -> None:
+    project, service, reference = prepared
+    answer_path = project / f"Output/{reference}/Evidence/answer-plans.json"
+    answers = json.loads(answer_path.read_text(encoding="utf-8"))
+    answers["questions"][0]["star"] = {
+        "situation": "Normal context",
+        "task": "Deliver update",
+        "action": "Updated pipeline",
+        "result": "Cut latency by ８８％ across services.",
+    }
+    answer_path.write_text(json.dumps(answers, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    report = service.run_validate(reference, strict=False)
+    assert report["valid"] is False
+    assert any(issue["code"] == "unsupported-number" for issue in report["issues"])
+
+
+def test_validation_catches_ja_claim_ledger_stale(
+    prepared: tuple[Path, InterviewWikiService, str],
+) -> None:
+    project, service, reference = prepared
+    ledger_path = project / f"Output/{reference}/Evidence/claim-ledger.json"
+    ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    ledger["claims"].append({
+        "claim_id": "claim-intro-summary-ja",
+        "block_id": "intro-summary",
+        "artifact": "Resume/index.html",
+        "locale": "ja",
+        "text": "古い日本語テキスト。",
+        "fact_ids": ["fact-python-tooling"],
+        "validation": "supported",
+    })
+    ledger_path.write_text(json.dumps(ledger, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    report = service.run_validate(reference, strict=True)
+    assert report["valid"] is False
+    assert any(
+        issue["code"] == "claim-ledger-stale" and "ja/intro-summary" in issue["message"]
+        for issue in report["issues"]
+    )
+
+
+def test_validate_run_does_not_mutate_stale_candidate_facts(
+    prepared: tuple[Path, InterviewWikiService, str],
+) -> None:
+    project, service, reference = prepared
+    facts_path = project / ".interviewwiki/candidate-facts.json"
+    before_hash = sha256_file(facts_path)
+    # Mutate PersonalWiki after candidate index was built
+    wiki_page = project / "PersonalWiki/wiki/candidate.md"
+    wiki_page.write_text(wiki_page.read_text(encoding="utf-8") + "\nExtra note.\n", encoding="utf-8")
+
+    report = service.run_validate(reference, strict=False)
+    assert report["valid"] is False
+    assert any(issue["code"] == "candidate-facts-stale" for issue in report["issues"])
+    assert sha256_file(facts_path) == before_hash
+
+
+def test_validation_rejects_symlinked_research_snapshot(
+    prepared: tuple[Path, InterviewWikiService, str],
+) -> None:
+    project, service, reference = prepared
+    outside = project / "outside-secret.md"
+    outside.write_text("Secret outside snapshot.\n", encoding="utf-8")
+    link = project / f"JobDescriptions/{reference}/sources/symlinked.md"
+    link.symlink_to(outside)
+    research_path = project / f"Output/{reference}/Evidence/research-sources.json"
+    write_json(
+        research_path,
+        {
+            "schema_version": 1,
+            "opportunity": reference,
+            "sources": [
+                {
+                    "source_id": "research-symlinked",
+                    "url": "https://example.test/page",
+                    "title": "Symlinked",
+                    "publisher": "Example",
+                    "retrieved_at": "2026-01-01T00:00:00Z",
+                    "published_at": "",
+                    "source_tier": "official",
+                    "snapshot": "sources/symlinked.md",
+                    "content_hash": sha256_file(outside),
+                    "excerpt": "Secret",
+                    "claim_type": "direct",
+                    "query_classification": "company-role-only",
+                }
+            ],
+        },
+    )
+
+    report = service.run_validate(reference, strict=False)
+    assert report["valid"] is False
+    assert any(issue["code"] == "research-source-symlink" for issue in report["issues"])
+
+
+def test_legacy_resume_upgrade_validates_before_moving_files(project: Path) -> None:
+    service = InterviewWikiService(project)
+    reference = service.opportunity_create("Broken Legacy", "Engineer")
+    evidence = project / f"Output/{reference}/Evidence"
+    write_json(
+        evidence / "resume-content.json",
+        {
+            "schema_version": 1,
+            "opportunity": reference,
+            "candidate": {"email": "a@example.test"},
+            "locales": {"en": {"sections": []}, "ja": {"sections": []}},
+        },
+    )
+    legacy_html = project / f"Output/{reference}/Resume/index.html"
+    legacy_html.write_text("<html>keep-me</html>\n", encoding="utf-8")
+
+    with pytest.raises(InterviewWikiError):
+        service.resume_upgrade(reference)
+
+    assert legacy_html.is_file()
+    assert legacy_html.read_text(encoding="utf-8") == "<html>keep-me</html>\n"
+
+
+def test_search_candidate_filters_sensitive_unconfirmed_and_supports_cjk(project: Path) -> None:
+    service = InterviewWikiService(project)
+    service.candidate_build()
+    facts_path = project / ".interviewwiki/candidate-facts.json"
+    data = json.loads(facts_path.read_text(encoding="utf-8"))
+    base_evidence = data["facts"][0]["evidence"]
+    data["facts"].extend([
+        {
+            "fact_id": "fact-sensitive-item",
+            "kind": "achievement",
+            "statement": "Python confidential compensation detail.",
+            "wiki_page": "wiki/candidate.md",
+            "evidence": base_evidence,
+            "qualifiers": {},
+            "confidence": "confirmed",
+            "sensitive": True,
+        },
+        {
+            "fact_id": "fact-unconfirmed-item",
+            "kind": "achievement",
+            "statement": "Python unverified draft claim.",
+            "wiki_page": "wiki/candidate.md",
+            "evidence": base_evidence,
+            "qualifiers": {},
+            "confidence": "needs-review",
+            "sensitive": False,
+        },
+        {
+            "fact_id": "fact-japanese-delivery",
+            "kind": "achievement",
+            "statement": "大規模分散システムの信頼性を向上させました。",
+            "wiki_page": "wiki/candidate.md",
+            "evidence": base_evidence,
+            "qualifiers": {},
+            "confidence": "confirmed",
+            "sensitive": False,
+        },
+    ])
+    write_json(facts_path, data)
+
+    default_hits = service.candidate_search("Python", limit=-5)
+    assert [hit["fact_id"] for hit in default_hits] == ["fact-python-tooling"]
+
+    all_hits = service.candidate_search("Python", limit=20, include_sensitive=True, include_unconfirmed=True)
+    assert {hit["fact_id"] for hit in all_hits} == {
+        "fact-python-tooling",
+        "fact-sensitive-item",
+        "fact-unconfirmed-item",
+    }
+
+    cjk_hits = service.candidate_search("分散システム")
+    assert [hit["fact_id"] for hit in cjk_hits] == ["fact-japanese-delivery"]
+
+
+def test_personal_status_fails_closed_when_pyproject_missing(project: Path) -> None:
+    settings_path = project / "interviewwiki.yaml"
+    settings = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+    settings.pop("personal_wiki", None)
+    settings_path.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
+
+    status = InterviewWikiService(project).personal_status()
+    assert status["ready"] is False
+    assert status["strict_lint"] == "not-configured"
+
+
+def test_ingest_rejects_non_utf8_and_prunes_stale_derived_files(project: Path) -> None:
+    service = InterviewWikiService(project)
+    reference = service.opportunity_create("Encoding Example", "Engineer")
+    sources = project / f"JobDescriptions/{reference}/sources"
+    bad = sources / "bad.txt"
+    bad.write_bytes(b"\xff\xfeinvalid utf8")
+
+    with pytest.raises(InterviewWikiError, match="not valid UTF-8"):
+        service.opportunity_ingest(reference)
+
+    bad.unlink()
+    first = sources / "first.md"
+    first.write_text("First JD document.\n", encoding="utf-8")
+    res1 = service.opportunity_ingest(reference)
+    derived1 = project / f"JobDescriptions/{reference}" / res1["sources"][0]["derived_path"]
+    assert derived1.is_file()
+
+    first.unlink()
+    second = sources / "second.md"
+    second.write_text("Second JD document.\n", encoding="utf-8")
+    service.opportunity_ingest(reference)
+    assert not derived1.exists()
+
+
+def test_resume_render_validates_palette_and_avoids_placeholder_collision(
+    prepared: tuple[Path, InterviewWikiService, str],
+) -> None:
+    project, service, reference = prepared
+    resume_path = project / f"Output/{reference}/Evidence/resume-content.json"
+    content = json.loads(resume_path.read_text(encoding="utf-8"))
+    content["locales"]["en"]["headline"] = "Engineer {{RESUME_JA}}"
+    content["candidate"]["phone"] = "TBD"
+    write_json(resume_path, content)
+
+    rendered = service.resume_render(reference)
+    html_text = (project / rendered["html"]).read_text(encoding="utf-8")
+    assert "Engineer {{RESUME_JA}}" in html_text
+    assert 'href="tel:' not in html_text
+
+    # Invalid CSS palette color should raise InterviewWikiError
+    settings_path = project / "interviewwiki.yaml"
+    settings = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+    settings["resume"]["palette"]["accent"] = "red; background:url(javascript:alert(1))"
+    settings_path.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
+    with pytest.raises(InterviewWikiError, match="Invalid resume palette color"):
+        InterviewWikiService(project).resume_render(reference)
+
+
+def test_operation_lock_blocks_reentry_and_releases_cleanly(tmp_path: Path) -> None:
+    from interviewwiki.util import operation_lock
+
+    lock = tmp_path / "test.lock"
+    with operation_lock(lock):
+        with pytest.raises(InterviewWikiError, match="Another InterviewWiki operation is active"):
+            with operation_lock(lock):
+                pass
+    # Can re-acquire cleanly after release
+    with operation_lock(lock):
+        assert lock.is_file()

@@ -33,6 +33,7 @@ def engine() -> InterviewEngine:
 
         if BOOTSTRAP is not None:
             _engine.providers = BOOTSTRAP
+            _engine.adk.providers = BOOTSTRAP
     return _engine
 
 
@@ -130,6 +131,10 @@ async def reply(message: str, session_run_id: str | None = None) -> str:
         practice.store.grant_recovery(run_id, uuid.uuid4().hex, saved["revision"])
         return "Twelve additional attempts allowed. Type `report` to resume. Cloud calls may be billed."
     if command.lower() in {"revise-report", "revise-report cloud-ok"}:
+        active_task = _reports.get(run_id)
+        if active_task and not active_task.done():
+            active_task.cancel()
+            await asyncio.gather(active_task, return_exceptions=True)
         saved = practice.store.get_run(run_id)
         await practice.revise_report(
             run_id,

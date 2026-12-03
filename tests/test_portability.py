@@ -99,3 +99,65 @@ def test_report_manifest_verifies_and_detects_tampering(monkeypatch, tmp_path):
     report.write_text("tampered")
     with pytest.raises(ValueError, match="checksum"):
         verify_run(engine.settings, run_id)
+
+
+def test_import_state_validates_adk_db_integrity_and_rolls_back_on_error(monkeypatch, tmp_path):
+    monkeypatch.setattr("interview_simulator.portability.WikiAdapter", lambda path: FakeWiki(path.parent))
+    source = tmp_path / "source"
+    source.mkdir()
+    engine = make_engine(source)
+
+    async def prepare():
+        state = await engine.start("example/engineer", "en")
+        engine.store.acknowledge_presentation(state["run_id"], 1, state["question"]["event_id"])
+        await engine.submit(state["run_id"], 1, "I built a test service", "one")
+        return state["run_id"]
+
+    run_id = asyncio.run(prepare())
+    archive = tmp_path / "backup.zip"
+    export_state(engine.settings, archive)
+
+    # 1. Corrupt adk-sessions.sqlite in a copy of the archive -> rejected by PRAGMA integrity_check.
+    corrupt_archive = tmp_path / "corrupt-adk.zip"
+    import hashlib
+    import json
+
+    with zipfile.ZipFile(archive, "r") as zin, zipfile.ZipFile(corrupt_archive, "w") as zout:
+        manifest = json.loads(zin.read("manifest.json"))
+        for item in zin.namelist():
+            if item == "manifest.json":
+                continue
+            if item == "state/adk-sessions.sqlite":
+                bad_bytes = b"not-a-valid-sqlite-database"
+                manifest["files"][item] = "sha256:" + hashlib.sha256(bad_bytes).hexdigest()
+                zout.writestr(item, bad_bytes)
+            else:
+                zout.writestr(item, zin.read(item))
+        zout.writestr("manifest.json", json.dumps(manifest, sort_keys=True))
+
+    target1 = tmp_path / "target1"
+    target1.mkdir()
+    with pytest.raises(ValueError, match="integrity check"):
+        import_state(Settings(target1, target1 / "InterviewWiki", target1 / ".simulator"), corrupt_archive)
+    assert not (target1 / "Simulations" / run_id).exists()
+
+    # 2. Failure during SQLite copy rolls back already-copied Simulations folder.
+    target2 = tmp_path / "target2"
+    target2.mkdir()
+    import shutil as _shutil
+
+    def fail_copy2(src, dst, *args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(_shutil, "copy2", fail_copy2)
+    with pytest.raises(OSError, match="disk full"):
+        import_state(Settings(target2, target2 / "InterviewWiki", target2 / ".simulator"), archive)
+    assert not (target2 / "Simulations" / run_id).exists()
+    assert not (target2 / ".simulator" / "question-bank.sqlite").exists()
+
+    # 3. Stream-read decompressed byte cap rejects oversized entry.
+    monkeypatch.setattr("interview_simulator.portability._MAX_ENTRY_BYTES", 64)
+    target3 = tmp_path / "target3"
+    target3.mkdir()
+    with pytest.raises(ValueError, match="too large"):
+        import_state(Settings(target3, target3 / "InterviewWiki", target3 / ".simulator"), archive)

@@ -38,5 +38,54 @@ vm.runInContext(fs.readFileSync('src/interview_simulator/static/app.js','utf8'),
  await assert.rejects(vm.runInContext("api('/synthetic-error')",context),error=>error.status===500&&!error.message.includes('Connection lost'));
  const message=vm.runInContext("failureText({code:'TEMPORARY_UNAVAILABLE',message:'503 internal details'})",context);
  assert.match(message,/Switch to a local AI model or another provider/);assert.doesNotMatch(message,/503/);
- console.log('Navigation lock, frozen language, non-JSON server error and provider guidance passed');
+ // DEF-34: unmasked AUTHENTICATION_FAILED, RATE_LIMITED, TIMEOUT, PROVIDER_UNAVAILABLE
+ const authMsg=vm.runInContext("failureText({code:'AUTHENTICATION_FAILED',message:'Google API key was rejected (API_KEY_INVALID). Check the key in Google AI Studio.'})",context);
+ assert.match(authMsg,/API_KEY_INVALID/);assert.match(authMsg,/Your saved work is kept\./);assert.doesNotMatch(authMsg,/Switch to a local AI model/);
+ const rateMsg=vm.runInContext("failureText({code:'RATE_LIMITED',retry_after_seconds:15})",context);
+ assert.match(rateMsg,/rate limit/i);assert.match(rateMsg,/Retry after \{n\} seconds\.|15/);assert.match(rateMsg,/Your saved work is kept\./);
+ const timeoutMsg=vm.runInContext("failureText({code:'TIMEOUT'})",context);
+ assert.match(timeoutMsg,/timed out/i);assert.match(timeoutMsg,/Your saved work is kept\./);
+ const unavailMsg=vm.runInContext("failureText({code:'PROVIDER_UNAVAILABLE'},'Could not connect to Google API over HTTPS. Check internet, VPN/proxy, or system certificates.')",context);
+ assert.match(unavailMsg,/VPN\/proxy/);assert.match(unavailMsg,/Your saved work is kept\./);
+ context.fetch=async()=>({ok:false,status:400,json:async()=>({detail:'Google API key was rejected (API_KEY_INVALID). Check the key in Google AI Studio.',failure:{code:'AUTHENTICATION_FAILED',message:'Google API key was rejected (API_KEY_INVALID). Check the key in Google AI Studio.'}})});
+ await assert.rejects(vm.runInContext("api('/api/providers/google/connect',{method:'POST'})",context),error=>error.status===400&&/API_KEY_INVALID/.test(error.message)&&/Your saved work is kept\./.test(error.message));
+ // DEF-28 & DEF-22: failureText spacing + savedRuns refresh on report done
+ const budgetMsg=vm.runInContext("failureText({code:'CALL_BUDGET'})",context);
+ assert.equal(budgetMsg.startsWith(' '),false,'failureText must not start with leading whitespace');
+ const doneCalls=[];
+ context.fetch=async(path)=>{doneCalls.push(path);if(path.includes('/report/status'))return {ok:true,json:async()=>({status:'done',assessed:8,examples_ready:0,report_state:'draft',path:'/tmp/r.md',report:'ok',failure:{code:'CALL_BUDGET'}})};if(path==='/api/runs')return {ok:true,json:async()=>({runs:[]})};return {ok:true,json:async()=>({runs:0})};};
+ vm.runInContext("run={run_id:'run-done',question:null,locale:'en',status:'answered'};busy=false;",context);
+ await vm.runInContext("pollReport('run-done')",context);
+ assert.match(el('report-progress').textContent,/Draft report · The task allowance is exhausted/);
+ assert.equal(doneCalls.includes('/api/runs'),true,'pollReport done must refresh savedRuns');
+ // DEF-35 & DEF-21: setup.js live local auto-detection and empty Ollama connection guard
+ const setupEls=new Map(),setupCalls=[];
+ const makeNode=id=>{const node={id,value:id==='locale'?'en':'',textContent:'',hidden:false,disabled:false,checked:false,open:false,options:[],children:[],dataset:{},attributes:{},replaceChildren(){this.children=[];this.options=[];},append(...items){for(const item of items){this.children.push(item);if(item?.tagName==='option'){this.options.push(item);if(this.options.length===1&&!this.value)this.value=item.value;}}},setAttribute(k,v){this.attributes[k]=String(v);},removeAttribute(k){delete this.attributes[k];},addEventListener(){}};return node;};
+ const setupEl=id=>{if(!setupEls.has(id))setupEls.set(id,makeNode(id));return setupEls.get(id);};
+ const setupCtx=vm.createContext({
+  document:{getElementById:setupEl,querySelector:()=>({content:'token'}),querySelectorAll:()=>[],documentElement:{},createElement:tag=>{const n=makeNode(tag);n.tagName=tag;return n;}},
+  window:{addEventListener(){},workspaceText:(key,args={})=>key.replace(/\{(\w+)\}/g,(_,k)=>String(args[k]??'{'+k+'}'))},
+  localStorage:{setItem(){},getItem(){return null;},removeItem(){}},
+  navigator:{},Headers,AbortController,DOMException,crypto:{randomUUID:()=> 'setup-id'},setTimeout:()=>1,clearTimeout(){},
+  fetch:async(path)=>{setupCalls.push(path);
+   if(path==='/api/speech')return {ok:true,json:async()=>({})};
+   if(path==='/api/opportunities')return {ok:true,json:async()=>[]};
+   if(path==='/api/runs')return {ok:true,json:async()=>({runs:[]})};
+   if(path==='/api/settings')return {ok:true,json:async()=>({workspace_id:'ws1',ollama_connections:[],plan:{evaluation:{provider:'local',model:'interview-local',max_output_tokens:1024},coaching:{provider:'local',model:'interview-local',max_output_tokens:2048},questions:{provider:'local',model:'interview-local',max_output_tokens:4096},summary:{provider:'local',model:'interview-local',max_output_tokens:2048},localization:{provider:'local',model:'interview-local',max_output_tokens:2048},generate_questions:false,generate_summary:false,max_calls:48}})};
+   if(path==='/api/providers/local/models?refresh=true')return {ok:true,json:async()=>({models:[{id:'interview-local',name:'Qwen3.5-9B-Q6_K.gguf (running on :8080, ctx 32768)',running:true,endpoint:'http://127.0.0.1:8080/v1',gguf_file:'Qwen3.5-9B-Q6_K.gguf',n_ctx:32768,compatible:true}]})};
+   return {ok:true,json:async()=>({})};
+  }
+ });
+ vm.runInContext(fs.readFileSync('src/interview_simulator/static/app.js','utf8'),setupCtx);
+ vm.runInContext(fs.readFileSync('src/interview_simulator/static/setup.js','utf8'),setupCtx);
+ await new Promise(resolve=>setTimeout(resolve,25));
+ assert.equal(setupCalls.includes('/api/providers/local/models?refresh=true'),true,'local models must auto-discover on startup');
+ assert.match(setupEl('main-model').options[0]?.textContent||'',/Qwen3\.5-9B-Q6_K\.gguf \(running on :8080/);
+ assert.match(setupEl('local-runtime-detail').textContent,/Qwen3\.5-9B-Q6_K\.gguf/);
+ assert.equal(setupEl('local-offline-guide').hidden,true,'offline guide hides when local server is running');
+ setupEl('provider').value='ollama';setupEl('ollama-connection').value='';
+ await setupEl('reconnect-saved').onclick();
+ assert.equal(setupCalls.some(p=>p.includes('/api/ollama//')),false,'empty Ollama connection must not call double-slash URL');
+ assert.match(setupEl('provider-status').textContent,/Choose or create an Ollama connection first/);
+ console.log('Navigation lock, frozen language, non-JSON server error, unmasked provider errors, failureText spacing, local auto-detection and Ollama guard passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

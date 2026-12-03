@@ -1,18 +1,29 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from .artifacts import iter_preparation_artifacts
-from .candidate import load_candidate_index
+from .candidate import _candidate_inputs, load_candidate_index
 from .config import Config
+from .errors import InterviewWikiError
 from .opportunity import load_opportunity
 from .profile import profile_photo_status
 from .schemas import validate_data
-from .util import ensure_within, parse_ref, read_json, sha256_file, sha256_paths, utc_now, write_json
+from .util import (
+    ensure_within,
+    read_json,
+    reject_symlink_path,
+    sha256_file,
+    sha256_paths,
+    utc_now,
+    write_json,
+)
 
 
 @dataclass(frozen=True)
@@ -102,8 +113,9 @@ class _ResumeHTML(HTMLParser):
 
 
 def _numeric_tokens(text: str) -> set[str]:
+    normalized_text = unicodedata.normalize("NFKC", text)
     normalized: set[str] = set()
-    for token in re.findall(r"(?<![A-Za-z])\d+(?:[.,]\d+)?%?", text):
+    for token in re.findall(r"(?<![A-Za-z])\d+(?:[.,]\d+)?%?", normalized_text):
         suffix = "%" if token.endswith("%") else ""
         value = token.removesuffix("%").replace(",", "")
         if value.isdigit():
@@ -138,10 +150,31 @@ def _grounded_text_nodes(value: Any) -> Iterable[tuple[str, list[str]]]:
     if isinstance(value, dict):
         fact_ids = value.get("fact_ids")
         if isinstance(fact_ids, list) and fact_ids:
-            text = " ".join(
+            parts = [
                 str(value.get(key, ""))
-                for key in ("text", "analysis", "reference_answer", "heading", "subheading", "period", "body")
-            )
+                for key in (
+                    "text",
+                    "analysis",
+                    "reference_answer",
+                    "heading",
+                    "subheading",
+                    "period",
+                    "body",
+                    "label",
+                    "language",
+                    "level",
+                    "institution",
+                    "detail",
+                    "year",
+                    "company",
+                    "role",
+                    "title",
+                )
+            ]
+            star = value.get("star")
+            if isinstance(star, dict):
+                parts.extend(str(star.get(key, "")) for key in ("situation", "task", "action", "result"))
+            text = " ".join(parts)
             if text.strip():
                 yield text, [str(fact_id) for fact_id in fact_ids]
         for item in value.values():
@@ -195,7 +228,17 @@ def validate_run(config: Config, reference: str, *, strict: bool = False, task_k
         issues.append(Issue("error", "task-kind", f"Unknown task kind: {task_kind}", "Reports/task-manifest.json"))
     required_artifacts = required_by_task.get(task_kind, set())
 
-    candidate_index = load_candidate_index(config, rebuild=write_report)
+    candidate_index = load_candidate_index(config, rebuild=False)
+    expected_personal_hash = sha256_paths(_candidate_inputs(config), config.personal_wiki)
+    if candidate_index.get("personal_wiki_hash") != expected_personal_hash:
+        issues.append(
+            Issue(
+                "error",
+                "candidate-facts-stale",
+                "Candidate facts index is stale relative to PersonalWiki; run interviewwiki candidate migrate",
+                ".interviewwiki/candidate-facts.json",
+            )
+        )
     for detail in validate_data(config, "candidate-facts", candidate_index):
         issues.append(Issue("error", "candidate-schema", detail, ".interviewwiki/candidate-facts.json"))
     facts = {item["fact_id"]: item for item in candidate_index.get("facts", [])}
@@ -207,12 +250,17 @@ def validate_run(config: Config, reference: str, *, strict: bool = False, task_k
             continue
         path = evidence / filename
         relative = path.relative_to(config.root).as_posix()
+        try:
+            reject_symlink_path(path, evidence)
+        except InterviewWikiError as exc:
+            issues.append(Issue("error", "artifact-symlink", str(exc), relative))
+            continue
         if not path.is_file():
             issues.append(Issue("error", "missing-artifact", f"Missing {filename}", relative))
             continue
         try:
             data = read_json(path)
-        except Exception as exc:
+        except (InterviewWikiError, OSError, ValueError) as exc:
             issues.append(Issue("error", "invalid-json", str(exc), relative))
             continue
         data_by_name[filename] = data
@@ -233,19 +281,21 @@ def validate_run(config: Config, reference: str, *, strict: bool = False, task_k
     requirement_ids = {str(item.get("requirement_id")) for item in requirements}
     if len(requirement_ids) != len(requirements):
         issues.append(Issue("error", "duplicate-requirement", "Requirement IDs must be unique", "requirements.json"))
-    known_sources = set()
+    known_sources: set[str] = set()
     source_path = evidence / "opportunity-sources.json"
     if source_path.is_file():
         opportunity_sources = read_json(source_path).get("sources", [])
-        known_sources.update(item.get("source_id") for item in opportunity_sources)
+        known_sources.update(str(item["source_id"]) for item in opportunity_sources if item.get("source_id"))
         opportunity_root = config.opportunity_source(parsed)
         for record in opportunity_sources:
             try:
-                original = ensure_within(opportunity_root / str(record.get("path", "")), opportunity_root, must_exist=True)
-                derived = ensure_within(
-                    opportunity_root / str(record.get("derived_path", "")), opportunity_root, must_exist=True
-                )
-            except Exception as exc:
+                raw_original = opportunity_root / str(record.get("path", ""))
+                raw_derived = opportunity_root / str(record.get("derived_path", ""))
+                reject_symlink_path(raw_original, opportunity_root)
+                reject_symlink_path(raw_derived, opportunity_root)
+                original = ensure_within(raw_original, opportunity_root, must_exist=True)
+                derived = ensure_within(raw_derived, opportunity_root, must_exist=True)
+            except (InterviewWikiError, OSError, ValueError) as exc:
                 issues.append(Issue("error", "opportunity-source-missing", str(exc), "opportunity-sources.json"))
                 continue
             if sha256_file(original) != record.get("content_hash"):
@@ -255,17 +305,23 @@ def validate_run(config: Config, reference: str, *, strict: bool = False, task_k
     research_path = evidence / "research-sources.json"
     if research_path.is_file():
         research_data = read_json(research_path)
-        known_sources.update(item.get("source_id") for item in research_data.get("sources", []))
+        known_sources.update(str(item["source_id"]) for item in research_data.get("sources", []) if item.get("source_id"))
         opportunity_root = config.opportunity_source(parsed)
+        sources_root = opportunity_root / "sources"
         for record in research_data.get("sources", []):
+            raw_snapshot = opportunity_root / str(record.get("snapshot", ""))
             try:
-                snapshot = ensure_within(opportunity_root / str(record.get("snapshot", "")), opportunity_root / "sources", must_exist=True)
-            except Exception as exc:
+                reject_symlink_path(raw_snapshot, sources_root)
+            except InterviewWikiError as exc:
+                code = "research-source-symlink" if "Symlinks" in str(exc) else "research-source-missing"
+                issues.append(Issue("error", code, str(exc), "research-sources.json"))
+                continue
+            try:
+                snapshot = ensure_within(raw_snapshot, sources_root, must_exist=True)
+            except (InterviewWikiError, OSError, ValueError) as exc:
                 issues.append(Issue("error", "research-source-missing", str(exc), "research-sources.json"))
                 continue
-            if snapshot.is_symlink():
-                issues.append(Issue("error", "research-source-symlink", f"Research snapshot is a symlink: {record.get('source_id')}", "research-sources.json"))
-            elif sha256_file(snapshot) != record.get("content_hash"):
+            if sha256_file(snapshot) != record.get("content_hash"):
                 issues.append(Issue("error", "research-source-changed", f"Research snapshot changed: {record.get('source_id')}", "research-sources.json"))
             excerpt = " ".join(str(record.get("excerpt", "")).split())
             if excerpt and excerpt not in " ".join(snapshot.read_text(encoding="utf-8").split()):
@@ -442,24 +498,44 @@ def validate_run(config: Config, reference: str, *, strict: bool = False, task_k
             for block_id, _text_value, _fact_ids_value in _claimable_nodes(locale):
                 if block_id not in ledger_blocks:
                     issues.append(Issue("error", "claim-ledger-coverage", f"Resume block is not in the claim ledger: {locale_name}/{block_id}", "claim-ledger.json"))
-        resume_claims = {
-            str(item.get("block_id")): item
-            for item in ledger
-            if item.get("artifact") == "Resume/index.html" and item.get("block_id")
-        }
-        for block_id, text_value, fact_ids_value in _claimable_nodes(
-            data_by_name["resume-content.json"].get("locales", {}).get("en", {})
-        ):
-            claim = resume_claims.get(block_id)
-            if claim and (
-                " ".join(str(claim.get("text", "")).split()) != text_value
-                or set(map(str, claim.get("fact_ids", []))) != set(fact_ids_value)
-            ):
-                issues.append(Issue(
-                    "error", "claim-ledger-stale",
-                    f"Resume claim no longer matches structured block: {block_id}",
-                    "claim-ledger.json",
-                ))
+        resume_claims_by_locale: dict[tuple[str, str], dict[str, Any]] = {}
+        bilingual_claims: dict[str, dict[str, Any]] = {}
+        for item in ledger:
+            if item.get("artifact") == "Resume/index.html" and item.get("block_id"):
+                bid = str(item["block_id"])
+                loc = str(item.get("locale", ""))
+                if loc == "bilingual":
+                    bilingual_claims[bid] = item
+                elif loc in {"en", "ja"}:
+                    resume_claims_by_locale[(loc, bid)] = item
+        for locale_name in ("en", "ja"):
+            locale_data = data_by_name["resume-content.json"].get("locales", {}).get(locale_name, {})
+            for block_id, text_value, fact_ids_value in _claimable_nodes(locale_data):
+                claim = resume_claims_by_locale.get((locale_name, block_id))
+                if claim is not None:
+                    if (
+                        " ".join(str(claim.get("text", "")).split()) != text_value
+                        or set(map(str, claim.get("fact_ids", []))) != set(fact_ids_value)
+                    ):
+                        issues.append(Issue(
+                            "error", "claim-ledger-stale",
+                            f"Resume claim no longer matches structured block: {locale_name}/{block_id}",
+                            "claim-ledger.json",
+                        ))
+                    continue
+                bilingual = bilingual_claims.get(block_id)
+                if bilingual is not None:
+                    text_mismatch = (
+                        locale_name == "en"
+                        and " ".join(str(bilingual.get("text", "")).split()) != text_value
+                    )
+                    fact_mismatch = set(map(str, bilingual.get("fact_ids", []))) != set(fact_ids_value)
+                    if text_mismatch or fact_mismatch:
+                        issues.append(Issue(
+                            "error", "claim-ledger-stale",
+                            f"Resume claim no longer matches structured block: {locale_name}/{block_id}",
+                            "claim-ledger.json",
+                        ))
     if strict and "answer-plans.json" in data_by_name and "claim-ledger.json" in data_by_name:
         ledger_blocks = {str(item.get("block_id")) for item in ledger if item.get("block_id")}
         for question in data_by_name["answer-plans.json"].get("questions", []):
@@ -520,21 +596,30 @@ def validate_run(config: Config, reference: str, *, strict: bool = False, task_k
                     issues.append(Issue("error", "method-dom-order", f"Method sidebar must precede main content for {locale_id}", "Resume/index.html"))
 
     for pdf_path in sorted((output / "Resume").glob("*.pdf")) if (output / "Resume").is_dir() else []:
-        try:
-            from pypdf import PdfReader
+        from pypdf import PdfReader
+        from pypdf.errors import PyPdfError
 
+        try:
             reader = PdfReader(str(pdf_path))
             pdf_text = "\n".join((page.extract_text() or "") for page in reader.pages)
-            if "file://" in pdf_text or re.search(r"/(?:Users|Volumes)/", pdf_text) or re.search(r"[A-Za-z]:\\\\Users\\\\", pdf_text):
+            if "file://" in pdf_text or re.search(r"/(?:Users|Volumes|home)/", pdf_text) or re.search(r"[A-Za-z]:\\Users\\", pdf_text):
                 issues.append(Issue("error", "pdf-local-path", f"PDF contains a local filesystem path: {pdf_path.name}", f"Resume/{pdf_path.name}"))
             if not reader.pages:
                 issues.append(Issue("error", "pdf-empty", f"PDF has no pages: {pdf_path.name}", f"Resume/{pdf_path.name}"))
-        except Exception as exc:
+        except (PyPdfError, OSError, ValueError) as exc:
             issues.append(Issue("error", "pdf-invalid", f"Could not inspect {pdf_path.name}: {exc}", f"Resume/{pdf_path.name}"))
 
     manifest_path = output / "Reports/run-manifest.json"
     if strict:
-        if not manifest_path.is_file():
+        manifest_symlink_error = False
+        try:
+            reject_symlink_path(manifest_path, output)
+        except InterviewWikiError as exc:
+            issues.append(Issue("error", "manifest-symlink", str(exc), "Reports/run-manifest.json"))
+            manifest_symlink_error = True
+        if manifest_symlink_error:
+            pass
+        elif not manifest_path.is_file():
             issues.append(Issue("error", "manifest-missing", "Strict validation requires a run manifest", "Reports/run-manifest.json"))
         else:
             manifest = read_json(manifest_path)

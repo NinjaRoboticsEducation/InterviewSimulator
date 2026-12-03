@@ -60,6 +60,7 @@ vm.runInContext(source,context);
  assert.equal(el('answer').value,'My edited base answer','extension preserves base before success');
  vm.runInContext("el('stop').onclick()",context);await transcription;
  assert.equal(el('answer').value,'My edited base answer\n\nSynthetic confirmed transcript');
+ assert.equal(vm.runInContext('rawTranscript',context),'Synthetic confirmed transcript\n\nSynthetic confirmed transcript','extending recording must preserve prior rawTranscript segments');
  await vm.runInContext("recordAnswer(true)",context);
  vm.runInContext("el('stop').onclick()",context);await transcription;
  assert.equal(el('answer').value,'My edited base answer\n\nSynthetic confirmed transcript\n\nSynthetic confirmed transcript');

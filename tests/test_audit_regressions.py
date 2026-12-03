@@ -235,3 +235,145 @@ def test_server_lease_rejects_second_process(monkeypatch, tmp_path):
         TestClient(webapp.app, base_url="http://127.0.0.1"),
     ):
         pass
+
+
+def test_cli_transcribe_rejects_symlink_before_resolve(monkeypatch, tmp_path):
+    import sys
+
+    from interview_simulator import cli
+
+    real_audio = tmp_path / "real.wav"
+    real_audio.write_bytes(b"RIFF")
+    link = tmp_path / "link.wav"
+    link.symlink_to(real_audio)
+    monkeypatch.setattr(sys, "argv", ["interview-simulator", "transcribe", str(link)])
+    with pytest.raises(ValueError, match="Symbolic links"):
+        cli.main()
+
+
+def test_report_code_spans_avoid_backslash_escapes_and_hide_skipped_raw_transcript():
+    from interview_simulator.report import render_report
+    from interview_simulator.report_view import standalone_html, statistics
+
+    run = {
+        "run_id": "run-test",
+        "opportunity": "example/engineer",
+        "locale": "en",
+        "flow_mode": "adaptive",
+        "report_state": "incomplete",
+        "snapshot": {},
+        "selection_decisions": {
+            1: {"policy_version": "bounded-bank-v2-cjk", "fallback": False, "candidate_count": 3}
+        },
+        "questions": [
+            {
+                "category": c,
+                "text": f"Q{i}",
+                "source_ids": ["research-01"] if i == 1 else [],
+            }
+            for i, c in enumerate(("personal", "professionalism", "portfolio", "role", "company") * 2, 1)
+        ],
+        "answers": [
+            {
+                "ordinal": 1,
+                "text": "",
+                "skipped": 1,
+                "raw_transcript": "private voice words that must not leak",
+            },
+            *[
+                {"ordinal": i, "text": f"Answer {i}", "skipped": 0, "raw_transcript": None}
+                for i in range(2, 11)
+            ],
+        ],
+        "evaluations": {
+            i: {
+                "score": 80.0,
+                "scores": {k: 3 for k in ("relevance", "specificity", "reasoning", "clarity", "reflection")},
+                "strength": "Clear",
+                "improvement": "Add metrics",
+                "reason": "Good",
+                "provenance": {
+                    "provider": "local",
+                    "returned_model": "model",
+                    "rubric_version": "fixed-five-dimensions-v1",
+                },
+                "coaching": {
+                    "example": "Example text",
+                    "why_it_works": "Grounded",
+                    "fact_ids": ["fact-01"],
+                    "source_ids": ["research-01"],
+                    "outline": "STAR",
+                    "next_action": "Practice",
+                },
+            }
+            for i in range(1, 9)
+        },
+    }
+    md = render_report(run)
+    assert "`fixed-five-dimensions-v1`" in md
+    assert "`research-01`" in md
+    assert "`bounded-bank-v2-cjk`" in md
+    assert "`fact-01`" in md
+    assert r"fixed\-five" not in md
+    assert "private voice words that must not leak" not in md
+
+    stats = statistics(run)
+    assert all(dim["assessed"] == 8 and dim["total"] == 10 for dim in stats["dimensions"])
+    exported = standalone_html(md, run, "body { margin: 0; }")
+    assert '<body class="export-body">' in exported
+    assert "8/10" in exported
+
+
+def test_store_edit_deletes_recognitions_and_readonly_connect_blocks_writes(tmp_path):
+    import sqlite3
+
+    from interview_simulator.questions import Question
+    from interview_simulator.storage import Store
+
+    store = Store(tmp_path / "question-bank.sqlite")
+    questions = [
+        Question(
+            question_id=f"q-{i}",
+            category=c,
+            text=f"Question {i}?",
+            locale="en",
+            fact_ids=[],
+            requirement_ids=[],
+        )
+        for i, c in enumerate(("personal", "professionalism", "portfolio", "role", "company") * 2, 1)
+    ]
+    run_id = store.create_run("example/engineer", "en", {"hashes": {}}, questions)
+    pres = store.present(run_id, 1)
+    store.acknowledge_presentation(run_id, 1, pres["event_id"])
+    store.submit(run_id, 1, "sub-1", "spoken text", input_mode="voice", raw_transcript="raw spoken text")
+    assert store.get_run(run_id)["answers"][0]["raw_transcript"] == "raw spoken text"
+    rev = store.get_run(run_id)["revision"]
+    store.edit(run_id, 1, "", "sub-edit-1", rev, skipped=True)
+    edited = store.get_run(run_id)["answers"][0]
+    assert edited["skipped"] == 1
+    assert edited["raw_transcript"] is None
+
+    with pytest.raises(sqlite3.OperationalError), store.connect(readonly=True) as db:
+        db.execute("DELETE FROM runs")
+
+
+def test_processes_run_drains_large_stdin_and_stdout_under_cancel_context():
+    import sys
+    import threading
+
+    from interview_simulator.processes import native_cancel, run
+
+    token = native_cancel.set(threading.Event())
+    try:
+        payload = "x" * 16_384
+        result = run(
+            [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
+            input=payload,
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        assert result.stdout == payload
+    finally:
+        native_cancel.reset(token)

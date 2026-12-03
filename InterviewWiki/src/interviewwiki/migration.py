@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import shutil
-from pathlib import Path
 from typing import Any
 
 from .config import Config
@@ -163,6 +162,24 @@ def upgrade_legacy_output(config: Config, reference: str) -> dict[str, Any]:
     backup = output / "Reports/migrations" / migration_id
     lock = config.runtime / "locks" / f"legacy-output-{'-'.join(parsed)}.lock"
     with operation_lock(lock):
+        candidate = dict(legacy.get("candidate") or {})
+        for key in ("email", "phone", "website", "location"):
+            candidate.setdefault(key, "")
+        candidate["consent_to_publish"] = True
+        en_locale = _legacy_locale(legacy["locales"]["en"], False)
+        ja_locale = _legacy_locale(legacy["locales"]["ja"], True)
+        converted: dict[str, Any] = {
+            "schema_version": 2, "template_id": "method-v1", "opportunity": reference,
+            "candidate": candidate,
+            "locales": {
+                "en": en_locale,
+                "ja": ja_locale,
+            },
+        }
+        errors = validate_data(config, "resume-content", converted)
+        if errors:
+            raise InterviewWikiError("Legacy Method conversion failed: " + "; ".join(errors))
+
         backup.mkdir(parents=True, exist_ok=True)
         affected = [resume_path, evidence / "claim-ledger.json", evidence / "research-sources.json"]
         for path in affected:
@@ -177,21 +194,6 @@ def upgrade_legacy_output(config: Config, reference: str) -> dict[str, Any]:
                 if not destination.exists():
                     shutil.move(rendered, destination)
 
-        candidate = dict(legacy.get("candidate") or {})
-        for key in ("email", "phone", "website", "location"):
-            candidate.setdefault(key, "")
-        candidate["consent_to_publish"] = True
-        converted = {
-            "schema_version": 2, "template_id": "method-v1", "opportunity": reference,
-            "candidate": candidate,
-            "locales": {
-                "en": _legacy_locale(legacy["locales"]["en"], False),
-                "ja": _legacy_locale(legacy["locales"]["ja"], True),
-            },
-        }
-        errors = validate_data(config, "resume-content", converted)
-        if errors:
-            raise InterviewWikiError("Legacy Method conversion failed: " + "; ".join(errors))
         write_json(resume_path, converted)
 
         research_path = evidence / "research-sources.json"
@@ -206,7 +208,7 @@ def upgrade_legacy_output(config: Config, reference: str) -> dict[str, Any]:
 
         claims = []
         seen: set[str] = set()
-        for item in _claimable(converted["locales"]["en"]):
+        for item in _claimable(en_locale):
             if item["block_id"] in seen:
                 continue
             seen.add(item["block_id"])

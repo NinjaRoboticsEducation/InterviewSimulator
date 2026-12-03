@@ -40,7 +40,7 @@ def test_two_simulations_do_not_invalidate_finalized_package(
 def test_simulator_snapshot_reads_valid_package_without_writes(
     prepared: tuple[Path, InterviewWikiService, str], monkeypatch: pytest.MonkeyPatch,
 ):
-    import interview_simulator.wiki as simulator_wiki
+    simulator_wiki = pytest.importorskip("interview_simulator.wiki")
 
     project, service, reference = prepared
     service.resume_render(reference)

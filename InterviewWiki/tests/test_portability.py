@@ -5,7 +5,6 @@ from pathlib import Path
 
 from interviewwiki.config import Config
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -26,7 +25,7 @@ def test_runtime_and_agent_files_have_no_machine_specific_paths() -> None:
             for path in base.rglob("*")
             if path.is_file() and path.suffix in {".css", ".html", ".js", ".json", ".md", ".py", ".toml", ".yaml", ".yml"}
         )
-    forbidden = re.compile(r"/(?:Users|Volumes)/|[A-Za-z]:\\\\Users\\\\")
+    forbidden = re.compile(r"/(?:Users|Volumes|home)/|[A-Za-z]:\\Users\\")
     violations = []
     for path in files:
         text = path.read_text(encoding="utf-8")

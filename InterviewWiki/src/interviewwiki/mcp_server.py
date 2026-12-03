@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import argparse
+import os
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +20,8 @@ def build_server(root: Path | str = ".") -> Any:
 
     @server.tool()
     def interview_candidate_search(query: str, limit: int = 20) -> list[dict[str, Any]]:
-        """Search local, evidence-backed candidate facts without changing PersonalWiki."""
-        return service.candidate_search(query, limit)
+        """Search confirmed, non-sensitive local candidate facts without changing PersonalWiki."""
+        return service.candidate_search(query, limit, include_sensitive=False, include_unconfirmed=False)
 
     @server.tool()
     def interview_personal_status() -> dict[str, Any]:
@@ -64,8 +66,12 @@ def build_server(root: Path | str = ".") -> Any:
     return server
 
 
-def main() -> None:
-    build_server(Path.cwd()).run()
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="interviewwiki-mcp", description="InterviewWiki MCP server")
+    parser.add_argument("--root", default=os.environ.get("INTERVIEWWIKI_ROOT"))
+    args = parser.parse_args(argv)
+    root = Path(args.root).expanduser() if args.root else Path.cwd()
+    build_server(root).run()
 
 
 if __name__ == "__main__":

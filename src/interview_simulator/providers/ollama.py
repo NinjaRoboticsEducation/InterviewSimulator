@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import uuid
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -46,14 +48,34 @@ def normalize_endpoint(mode: str, endpoint: str) -> str:
     return f"http://{host}:{port}"
 
 
+_CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]")
+
+
+def estimate_ollama_tokens(text: str) -> int:
+    """Character-based token estimate avoiding pessimistic 3-byte UTF-8 CJK penalties."""
+    cjk_chars = len(_CJK_CHAR_RE.findall(text))
+    non_cjk_chars = len(text) - cjk_chars
+    return math.ceil(cjk_chars * 0.75 + non_cjk_chars / 3.0)
+
+
 class Ollama:
-    def __init__(self, service):
+    def __init__(self, service: Any) -> None:
         self.service = service
         self.path = service.settings.state_root / "ollama-profiles.json"
         reject_links(self.path)
         self.profiles = json.loads(self.path.read_text()) if self.path.exists() else {}
         self.cooldowns: dict[str, float] = {}
         self.disconnected: set[str] = set()
+        self._inspect_cache: dict[tuple[str | None, str, str | None, bool], dict[str, Any]] | None = None
+
+    @contextmanager
+    def cached_inspect(self):
+        previous = self._inspect_cache
+        self._inspect_cache = {} if previous is None else previous
+        try:
+            yield
+        finally:
+            self._inspect_cache = previous
 
     def profile(self, connection: str | None) -> dict:
         if not connection or connection not in self.profiles:
@@ -96,7 +118,7 @@ class Ollama:
                 asyncio.timeout(190 if path == "/api/chat" else 20),
                 httpx.AsyncClient(
                     transport=self.service.transport,
-                    trust_env=False,
+                    trust_env=profile["mode"] == "cloud",
                     follow_redirects=False,
                     timeout=httpx.Timeout(180 if path == "/api/chat" else 15, connect=5),
                 ) as client,
@@ -207,6 +229,9 @@ class Ollama:
         return result
 
     async def inspect(self, binding: Binding, enforce_locality: bool = True) -> dict:
+        cache_key = (binding.connection, binding.model, binding.locality, enforce_locality)
+        if self._inspect_cache is not None and cache_key in self._inspect_cache:
+            return dict(self._inspect_cache[cache_key])
         profile = self.profile(binding.connection)
         assert binding.connection is not None
         models = await self.discover(binding.connection)
@@ -230,7 +255,7 @@ class Ollama:
         if locality == "local" and ("completion" not in caps or not match.get("digest")):
             raise ValueError("Local completion capability and model digest could not be verified")
         digest = match.get("digest") or binding.model
-        return {
+        info = {
             **match,
             "locality": locality,
             "capabilities": caps,
@@ -240,6 +265,9 @@ class Ollama:
             "context_tokens": profile["context_tokens"],
             "structured_output": "schema" if locality == "local" else "application-validated JSON",
         }
+        if self._inspect_cache is not None:
+            self._inspect_cache[cache_key] = dict(info)
+        return info
 
     async def validate(self, binding: Binding) -> dict:
         info = await self.inspect(binding)
@@ -274,8 +302,8 @@ class Ollama:
         }
         if info["locality"] == "local":
             context = info["context_tokens"]
-            # No tokenizer endpoint: use UTF-8 bytes as a conservative upper bound.
-            if len((system + prompt).encode()) + binding.max_output_tokens + 512 > context:
+            # No tokenizer endpoint: use character-based CJK/Latin estimate instead of pessimistic UTF-8 bytes.
+            if estimate_ollama_tokens(system + prompt) + binding.max_output_tokens + 512 > context:
                 raise InputBudgetError(
                     "Ollama's conservative context budget is too small. Review the local connection context setting."
                 )

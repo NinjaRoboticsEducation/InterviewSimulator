@@ -26,6 +26,14 @@ from .storage import Store
 from .wiki import WikiAdapter
 
 
+def _apply_retry_at(failure: dict[str, Any], exc: BaseException) -> None:
+    if isinstance(exc, ProviderError):
+        if exc.code == "RATE_LIMITED" and exc.retry_after is None:
+            failure["retry_at"] = time.time() + 60
+        if exc.retry_after is not None:
+            failure["retry_at"] = time.time() + exc.retry_after
+
+
 def _atomic_text(path: Path, text: str) -> None:
     private_directory(path.parent)
     reject_links(path)
@@ -73,7 +81,7 @@ class InterviewEngine:
             plan = self.providers.plan
             if plan.cloud_providers and not cloud_consent:
                 raise ValueError("Confirm cloud text processing before starting this run. Audio stays local.")
-            await self.providers.validate(plan)
+            await self.providers.validate(plan, locale)
             snapshot["model_plan"] = plan.model_dump()
             snapshot["cloud_text_consent"] = {
                 "approved": cloud_consent,
@@ -95,7 +103,12 @@ class InterviewEngine:
             if hasattr(self, "providers") and plan.generate_questions:
                 designer = LocalAdk(self.settings, self.providers, plan)
                 designer.store, designer.run_id = self.store, run_id
-                questions, provenance = await self._model_call(designer.design_questions, snapshot, questions)
+                try:
+                    questions, provenance = await self._model_call(
+                        designer.design_questions, snapshot, questions
+                    )
+                finally:
+                    await designer.close()
                 snapshot["question_design"] = provenance
                 self.store.replace_preparation(run_id, snapshot, questions)
             await self._localize_preparation(run_id, snapshot, questions, plan)
@@ -118,9 +131,12 @@ class InterviewEngine:
 
             designer = LocalAdk(self.settings, self.providers, plan)
             designer.store, designer.run_id = self.store, run_id
-            questions = await Localizer(self.settings.state_root, designer, self._model_call).questions(
-                snapshot, questions
-            )
+            try:
+                questions = await Localizer(self.settings.state_root, designer, self._model_call).questions(
+                    snapshot, questions
+                )
+            finally:
+                await designer.close()
         self.store.replace_preparation(run_id, snapshot, questions)
 
     @serialized("_start_lock")
@@ -176,9 +192,12 @@ class InterviewEngine:
                 if plan.generate_questions and not snapshot.get("question_design"):
                     designer = LocalAdk(self.settings, self.providers, plan)
                     designer.store, designer.run_id = self.store, run_id
-                    questions, provenance = await self._model_call(
-                        designer.design_questions, snapshot, questions
-                    )
+                    try:
+                        questions, provenance = await self._model_call(
+                            designer.design_questions, snapshot, questions
+                        )
+                    finally:
+                        await designer.close()
                     snapshot["question_design"] = provenance
                     self.store.replace_preparation(run_id, snapshot, questions)
                 await self._localize_preparation(run_id, snapshot, questions, plan)
@@ -399,6 +418,7 @@ class InterviewEngine:
             for item in run["snapshot"]["inputs"]["requirements"]["requirements"]
         }
         assessor = self.adk
+        owned_assessor = False
         if isinstance(assessor, LocalAdk):
             assessor = LocalAdk(
                 self.settings,
@@ -406,98 +426,108 @@ class InterviewEngine:
                 ModelPlan.model_validate(run.get("report_options") or run["snapshot"].get("model_plan", {})),
             )
             assessor.store, assessor.run_id = self.store, run_id
-        for answer in run["answers"]:
-            ordinal = int(answer["ordinal"])
-            existing = run["evaluations"].get(ordinal)
-            if existing and "score" in existing and has_example(existing.get("coaching")):
-                continue
-            question = {**run["questions"][ordinal - 1], "ordinal": ordinal}
-            if existing and "score" in existing:
-                result = dict(existing)
-            elif answer["skipped"]:
-                result = skipped_evaluation(run["locale"])
-            else:
-                selected = question["fact_ids"] or tuple(facts)[:3]
-                cited = {fid: facts[fid] for fid in selected if fid in facts}
-                requirement = "; ".join(requirements[rid] for rid in question["requirement_ids"])
-                try:
-                    result = await self._model_call(
-                        assessor.evaluate, question, answer["text"], cited, requirement
-                    )
-                    prior_models = {
-                        _scoring_identity(item.get("provenance", {}))
-                        for item in run["evaluations"].values()
-                        if "score" in item and item.get("provenance")
-                    }
-                    current_model = _scoring_identity(result.get("provenance", {}))
-                    if prior_models and current_model not in prior_models:
-                        raise ValueError("Loaded model differs from earlier assessments in this run")
-                except Exception as exc:  # noqa: BLE001 - isolate a failed model call from saved answers
-                    failure = safe_failure(exc)
-                    result = {"unavailable": failure["message"], "failure": failure}
-                    if isinstance(exc, ProviderError):
-                        if exc.code == "RATE_LIMITED" and exc.retry_after is None:
-                            failure["retry_at"] = time.time() + 60
-                        if exc.retry_after is not None:
-                            failure["retry_at"] = time.time() + exc.retry_after
-                        self.store.report_failure(run_id, failure)
-                        self.store.save_evaluation(run_id, ordinal, result)
-                        break
-            if "score" in result and not has_example(result.get("coaching")):
-                self.store.save_evaluation(run_id, ordinal, result)
-                cited, coach_question = evidence_packet(run["snapshot"], question, facts)
-                try:
-                    coaching = await self._model_call(
-                        assessor.coach, coach_question, answer["text"], cited, copy.deepcopy(result)
-                    )
-                    if not has_example(coaching):
-                        raise ValueError("Coaching requires a complete non-empty example and practice advice")
-                    scored_model = result.get("provenance", {}).get("gguf_sha256")
-                    coached_model = coaching.get("provenance", {}).get("gguf_sha256")
-                    plan = run.get("report_options") or run["snapshot"].get("model_plan", {})
-                    same_local = not plan or (
-                        plan.get("evaluation", {}).get("provider") == "local"
-                        and plan.get("coaching", {}).get("provider") == "local"
-                    )
-                    if same_local and scored_model and scored_model != coached_model:
-                        raise ValueError("Loaded model differs from the saved assessment")
-                    result["coaching"] = coaching
-                    result.pop("coaching_error", None)
-                    result.pop("coaching_failure", None)
-                except Exception as exc:  # noqa: BLE001 - coaching failure must not revise the score
-                    failure = safe_failure(exc)
-                    result["coaching_error"] = failure["message"]
-                    result["coaching_failure"] = failure
-                    if isinstance(exc, ProviderError):
-                        if exc.code == "RATE_LIMITED" and exc.retry_after is None:
-                            failure["retry_at"] = time.time() + 60
-                        if exc.retry_after is not None:
-                            failure["retry_at"] = time.time() + exc.retry_after
-                        self.store.report_failure(run_id, failure)
-                        self.store.save_evaluation(run_id, ordinal, result)
-                        break
-            self.store.save_evaluation(run_id, ordinal, result)
-        run = self.store.get_run(run_id)
-        scored_all = len(run["evaluations"]) == 10 and all(
-            "score" in item for item in run["evaluations"].values()
+            owned_assessor = True
+        company_name = run["snapshot"].get("company", "")
+        from contextlib import nullcontext
+
+        ollama_ctx = (
+            self.providers.ollama.cached_inspect()
+            if hasattr(self, "providers") and hasattr(self.providers, "ollama")
+            else nullcontext()
         )
-        coached_all = scored_all and all(
-            has_example(run["evaluations"][answer["ordinal"]].get("coaching")) for answer in run["answers"]
-        )
-        summary_complete = True
-        if isinstance(assessor, LocalAdk) and assessor.plan.generate_summary:
-            summary_complete = bool(run.get("summary_result"))
-            if not summary_complete and coached_all:
-                try:
-                    summary = await self._model_call(assessor.summarize, run)
-                    self.store.save_summary(run_id, summary)
-                    summary_complete = True
-                except Exception as exc:  # noqa: BLE001 - summary failure cannot alter saved scores.
-                    failure = safe_failure(exc)
-                    if isinstance(exc, ProviderError) and exc.retry_after is not None:
-                        failure["retry_at"] = time.time() + exc.retry_after
-                    self.store.report_failure(run_id, failure)
-                    summary_complete = False
+        try:
+            with ollama_ctx:
+                for answer in run["answers"]:
+                    ordinal = int(answer["ordinal"])
+                    existing = run["evaluations"].get(ordinal)
+                    if existing and "score" in existing and has_example(existing.get("coaching")):
+                        continue
+                    question = {**run["questions"][ordinal - 1], "ordinal": ordinal, "company": company_name}
+                    if existing and "score" in existing:
+                        result = dict(existing)
+                    elif answer["skipped"]:
+                        result = skipped_evaluation(run["locale"])
+                    else:
+                        selected = question["fact_ids"] or tuple(facts)[:3]
+                        cited = {fid: facts[fid] for fid in selected if fid in facts}
+                        requirement = "; ".join(requirements[rid] for rid in question["requirement_ids"])
+                        try:
+                            result = await self._model_call(
+                                assessor.evaluate, question, answer["text"], cited, requirement
+                            )
+                            prior_models = {
+                                _scoring_identity(item.get("provenance", {}))
+                                for item in run["evaluations"].values()
+                                if "score" in item and item.get("provenance")
+                            }
+                            current_model = _scoring_identity(result.get("provenance", {}))
+                            if prior_models and current_model not in prior_models:
+                                raise ValueError("Loaded model differs from earlier assessments in this run")
+                        except Exception as exc:  # noqa: BLE001 - isolate a failed model call from saved answers
+                            failure = safe_failure(exc)
+                            result = {"unavailable": failure["message"], "failure": failure}
+                            if isinstance(exc, ProviderError):
+                                _apply_retry_at(failure, exc)
+                                self.store.report_failure(run_id, failure)
+                                self.store.save_evaluation(run_id, ordinal, result)
+                                break
+                    if "score" in result and not has_example(result.get("coaching")):
+                        self.store.save_evaluation(run_id, ordinal, result)
+                        cited, coach_question = evidence_packet(run["snapshot"], question, facts)
+                        try:
+                            coaching = await self._model_call(
+                                assessor.coach, coach_question, answer["text"], cited, copy.deepcopy(result)
+                            )
+                            if not has_example(coaching):
+                                raise ValueError(
+                                    "Coaching requires a complete non-empty example and practice advice"
+                                )
+                            scored_model = result.get("provenance", {}).get("gguf_sha256")
+                            coached_model = coaching.get("provenance", {}).get("gguf_sha256")
+                            plan = run.get("report_options") or run["snapshot"].get("model_plan", {})
+                            same_local = not plan or (
+                                plan.get("evaluation", {}).get("provider") == "local"
+                                and plan.get("coaching", {}).get("provider") == "local"
+                            )
+                            if same_local and scored_model and scored_model != coached_model:
+                                raise ValueError("Loaded model differs from the saved assessment")
+                            result["coaching"] = coaching
+                            result.pop("coaching_error", None)
+                            result.pop("coaching_failure", None)
+                        except Exception as exc:  # noqa: BLE001 - coaching failure must not revise the score
+                            failure = safe_failure(exc)
+                            result["coaching_error"] = failure["message"]
+                            result["coaching_failure"] = failure
+                            if isinstance(exc, ProviderError):
+                                _apply_retry_at(failure, exc)
+                                self.store.report_failure(run_id, failure)
+                                self.store.save_evaluation(run_id, ordinal, result)
+                                break
+                    self.store.save_evaluation(run_id, ordinal, result)
+                run = self.store.get_run(run_id)
+                scored_all = len(run["evaluations"]) == 10 and all(
+                    "score" in item for item in run["evaluations"].values()
+                )
+                coached_all = scored_all and all(
+                    has_example(run["evaluations"][answer["ordinal"]].get("coaching"))
+                    for answer in run["answers"]
+                )
+                summary_complete = True
+                if isinstance(assessor, LocalAdk) and assessor.plan.generate_summary:
+                    summary_complete = bool(run.get("summary_result"))
+                    if not summary_complete and coached_all:
+                        try:
+                            summary = await self._model_call(assessor.summarize, run)
+                            self.store.save_summary(run_id, summary)
+                            summary_complete = True
+                        except Exception as exc:  # noqa: BLE001 - summary failure cannot alter saved scores.
+                            failure = safe_failure(exc)
+                            _apply_retry_at(failure, exc)
+                            self.store.report_failure(run_id, failure)
+                            summary_complete = False
+        finally:
+            if owned_assessor and isinstance(assessor, LocalAdk):
+                await assessor.close()
         run = self.store.get_run(run_id)
         final_state = (
             "complete"

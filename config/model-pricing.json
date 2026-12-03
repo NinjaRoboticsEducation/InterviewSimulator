@@ -1,0 +1,39 @@
+{
+  "pricing_verified_until": "2027-12-31",
+  "models": {
+    "google": {
+      "gemini-3.8-flash": {
+        "structured": true,
+        "input_rate": 0.75,
+        "output_rate": 3.75
+      }
+    },
+    "openai": {
+      "gpt-6.1-sol": {
+        "structured": true,
+        "input_rate": 2.0,
+        "output_rate": 10.0
+      },
+      "gpt-6-astra": {
+        "structured": true
+      },
+      "gpt-6-luna": {
+        "structured": true,
+        "input_rate": 0.1,
+        "output_rate": 0.5
+      }
+    },
+    "anthropic": {
+      "claude-sonnet-5-5": {
+        "structured": true,
+        "input_rate": 2.0,
+        "output_rate": 10.0
+      },
+      "claude-opus-5-5": {
+        "structured": true,
+        "input_rate": 4.0,
+        "output_rate": 20.0
+      }
+    }
+  }
+}

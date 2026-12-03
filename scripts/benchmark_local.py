@@ -35,49 +35,48 @@ CASES = {
 
 async def main(model_file: Path, output: Path) -> None:
     root = Path(__file__).resolve().parents[1]
-    temporary = tempfile.TemporaryDirectory(prefix="interview-benchmark-")
-    settings = Settings(
-        root, root / "InterviewWiki", Path(temporary.name).resolve(), model_path=model_file.resolve()
-    )
-    adk = LocalAdk(settings)
-    results: dict = {
-        "model": model_file.name,
-        "cases": [],
-        "started_at": datetime.now(UTC).isoformat(),
-        "benchmark_version": "durability-v3",
-        "output_limits": {
-            "assessment": adk.plan.evaluation.max_output_tokens,
-            "coaching": adk.plan.coaching.max_output_tokens,
-        },
-    }
-    started = time.monotonic()
-    identity = await model_identity(settings)
-    results["model_sha256"] = identity["gguf_sha256"]
-    results["identity_seconds"] = round(time.monotonic() - started, 2)
-    print("IDENTITY", model_file.name, results["identity_seconds"], flush=True)
-    for locale, (question_text, answer, fact) in CASES.items():
-        question = {
-            "locale": locale,
-            "text": question_text,
-            "category": "portfolio",
-            "fact_ids": ["fact-synthetic"],
-            "requirement_ids": ["req-synthetic"],
+    with tempfile.TemporaryDirectory(prefix="interview-benchmark-") as temporary:
+        settings = Settings(
+            root, root / "InterviewWiki", Path(temporary).resolve(), model_path=model_file.resolve()
+        )
+        adk = LocalAdk(settings)
+        results: dict = {
+            "model": model_file.name,
+            "cases": [],
+            "started_at": datetime.now(UTC).isoformat(),
+            "benchmark_version": "durability-v3",
+            "output_limits": {
+                "assessment": adk.plan.evaluation.max_output_tokens,
+                "coaching": adk.plan.coaching.max_output_tokens,
+            },
         }
-        row = {"locale": locale, "synthetic": True}
-        began = time.monotonic()
-        try:
-            evaluation = await adk.evaluate(
-                question, answer, {"fact-synthetic": fact}, "Deliver reliable Python services"
-            )
-            row["assessment_seconds"] = round(time.monotonic() - began, 2)
-            row["score"] = evaluation["score"]
-            row["quote_valid"] = evaluation["quote"] in answer
-            row["assessment_language"] = {
-                key: evaluation[key] for key in ("strength", "improvement", "reason")
+        started = time.monotonic()
+        identity = await model_identity(settings)
+        results["model_sha256"] = identity["gguf_sha256"]
+        results["identity_seconds"] = round(time.monotonic() - started, 2)
+        print("IDENTITY", model_file.name, results["identity_seconds"], flush=True)
+        for locale, (question_text, answer, fact) in CASES.items():
+            question = {
+                "locale": locale,
+                "text": question_text,
+                "category": "portfolio",
+                "fact_ids": ["fact-synthetic"],
+                "requirement_ids": ["req-synthetic"],
             }
-            row["assessment_prompt_sha256"] = evaluation["provenance"]["prompt_sha256"]
-            row["assessment_model_sha256"] = evaluation["provenance"]["gguf_sha256"]
-            if locale in CASES:
+            row = {"locale": locale, "synthetic": True}
+            began = time.monotonic()
+            try:
+                evaluation = await adk.evaluate(
+                    question, answer, {"fact-synthetic": fact}, "Deliver reliable Python services"
+                )
+                row["assessment_seconds"] = round(time.monotonic() - began, 2)
+                row["score"] = evaluation["score"]
+                row["quote_valid"] = evaluation["quote"] in answer
+                row["assessment_language"] = {
+                    key: evaluation[key] for key in ("strength", "improvement", "reason")
+                }
+                row["assessment_prompt_sha256"] = evaluation["provenance"]["prompt_sha256"]
+                row["assessment_model_sha256"] = evaluation["provenance"]["gguf_sha256"]
                 began = time.monotonic()
                 coaching = await adk.coach(question, answer, {"fact-synthetic": fact}, evaluation)
                 row["coaching_seconds"] = round(time.monotonic() - began, 2)
@@ -90,19 +89,18 @@ async def main(model_file: Path, output: Path) -> None:
                 }
                 row["coaching_prompt_sha256"] = coaching["provenance"]["prompt_sha256"]
                 row["coaching_model_sha256"] = coaching["provenance"]["gguf_sha256"]
-        except Exception as exc:  # noqa: BLE001 - record each benchmark failure and continue.
-            row["error"] = f"{type(exc).__name__}: {exc}"
-        results["cases"].append(row)
-        output.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(
-            "CASE",
-            locale,
-            row.get("assessment_seconds"),
-            row.get("coaching_seconds"),
-            row.get("error", "ok"),
-            flush=True,
-        )
-    temporary.cleanup()
+            except Exception as exc:  # noqa: BLE001 - record each benchmark failure and continue.
+                row["error"] = f"{type(exc).__name__}: {exc}"
+            results["cases"].append(row)
+            output.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            print(
+                "CASE",
+                locale,
+                row.get("assessment_seconds"),
+                row.get("coaching_seconds"),
+                row.get("error", "ok"),
+                flush=True,
+            )
 
 
 if __name__ == "__main__":

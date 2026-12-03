@@ -3,17 +3,19 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import ssl
 import time
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
-from ..config import Settings
+from ..config import Settings, validate_local_model_url
 from ..files import reject_links
-from .base import KNOWN, TASKS, Binding, ModelPlan, ProviderError, estimated_cost
+from .base import KNOWN, TASKS, Binding, ModelPlan, ProviderError, estimated_cost, pricing_status
 from .credentials import Credentials, save_private_json
 
 HOSTS = {
@@ -21,6 +23,14 @@ HOSTS = {
     "openai": "https://api.openai.com/v1",
     "anthropic": "https://api.anthropic.com/v1",
 }
+
+_GOOGLE_KEY_INVALID_REASONS = {"API_KEY_INVALID"}
+_GOOGLE_ACCESS_BLOCKED_REASONS = {
+    "API_KEY_HTTP_REFERRER_BLOCKED",
+    "API_KEY_IP_ADDRESS_BLOCKED",
+    "SERVICE_DISABLED",
+}
+_LOCAL_PROBE_FALLBACKS = ("http://127.0.0.1:8080/v1", "http://127.0.0.1:8081/v1")
 
 
 def retry_delay(value: str | None) -> float | None:
@@ -59,11 +69,68 @@ class ProviderService:
         self.transport = transport
         self._catalog: dict[str, tuple[float, list[dict]]] = {}
         self._verified: set[tuple[str, str]] = set()
-        self.last_call: dict[str, Any] = {}
         self._cooldowns: dict[str, float] = {}
+        self.detected_local_endpoint: str | None = None
         from .ollama import Ollama
 
         self.ollama = Ollama(self)
+
+    @staticmethod
+    def _has_ssl_cause(exc: BaseException) -> bool:
+        seen: set[int] = set()
+        current: BaseException | None = exc
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            if isinstance(current, ssl.SSLError):
+                return True
+            current = current.__cause__ or current.__context__
+        return False
+
+    @staticmethod
+    async def _classify_google_400(response: httpx.Response, path: str) -> ProviderError | None:
+        raw = bytearray()
+        try:
+            async for block in response.aiter_bytes():
+                raw.extend(block)
+                if len(raw) >= 65_536:
+                    break
+            payload = json.loads(raw)
+        except Exception:  # noqa: BLE001 - never echo upstream body or credentials
+            return None
+        if not isinstance(payload, dict):
+            return None
+        error = payload.get("error")
+        if not isinstance(error, dict):
+            return None
+        status = error.get("status")
+        details = error.get("details")
+        reasons = {
+            item.get("reason")
+            for item in (details if isinstance(details, list) else [])
+            if isinstance(item, dict) and isinstance(item.get("reason"), str)
+        }
+        if reasons & _GOOGLE_KEY_INVALID_REASONS:
+            return ProviderError(
+                "Google API key was rejected (API_KEY_INVALID). Check the key in Google AI Studio.",
+                code="AUTHENTICATION_FAILED",
+                http_status=400,
+                dispatch="sent",
+            )
+        if reasons & _GOOGLE_ACCESS_BLOCKED_REASONS:
+            return ProviderError(
+                "Generative Language API is disabled or key restrictions block this device.",
+                code="AUTHENTICATION_FAILED",
+                http_status=400,
+                dispatch="sent",
+            )
+        if path == "/models" and status == "INVALID_ARGUMENT":
+            return ProviderError(
+                "Google API key was rejected (INVALID_ARGUMENT). Check the key in Google AI Studio.",
+                code="AUTHENTICATION_FAILED",
+                http_status=400,
+                dispatch="sent",
+            )
+        return None
 
     async def _request(
         self,
@@ -95,9 +162,10 @@ class ProviderService:
             headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
         try:
             async with asyncio.timeout(180):
+                # Cloud HTTPS calls respect system proxy/TLS env; loopback calls remain trust_env=False.
                 async with httpx.AsyncClient(
                     transport=self.transport,
-                    trust_env=False,
+                    trust_env=True,
                     follow_redirects=False,
                     timeout=httpx.Timeout(120, connect=10),
                 ) as client:
@@ -115,20 +183,32 @@ class ProviderService:
                                     http_status=429,
                                     dispatch="sent",
                                 )
-                            if response.status_code in {502, 503, 504} and attempt == 0:
-                                delay = response.headers.get("retry-after", "1")
-                                seconds = retry_delay(delay) or 1
-                                if seconds > 5:
+                            if response.status_code in {502, 503, 504}:
+                                if method == "GET" and attempt == 0:
+                                    delay = response.headers.get("retry-after", "1")
+                                    seconds = retry_delay(delay) or 1
+                                    if seconds > 5:
+                                        raise ProviderError(
+                                            "Provider temporarily unavailable. Resume after the displayed delay.",
+                                            code="TEMPORARY_UNAVAILABLE",
+                                            retry_after=seconds,
+                                            http_status=response.status_code,
+                                            dispatch="sent",
+                                        )
+                                    await asyncio.sleep(seconds)
+                                    continue
+                                if method != "GET":
                                     raise ProviderError(
-                                        "Provider temporarily unavailable. Resume after the displayed delay.",
+                                        "Provider temporarily unavailable. Retry explicitly.",
                                         code="TEMPORARY_UNAVAILABLE",
-                                        retry_after=seconds,
                                         http_status=response.status_code,
-                                        dispatch="sent",
+                                        dispatch="unknown",
                                     )
-                                await asyncio.sleep(seconds)
-                                continue
                             if response.status_code != 200:
+                                if provider == "google" and response.status_code == 400:
+                                    classified = await self._classify_google_400(response, path)
+                                    if classified is not None:
+                                        raise classified
                                 messages = {
                                     401: "Key rejected. Replace the selected provider key.",
                                     403: "Provider access denied. Check key permissions and billing.",
@@ -171,6 +251,30 @@ class ProviderService:
                 code="TIMEOUT",
                 dispatch="unknown",
             ) from None
+        except httpx.ProxyError:
+            raise ProviderError(
+                f"Could not connect to {provider.title()} API through the configured proxy. Check your VPN or proxy settings.",
+                code="PROVIDER_UNAVAILABLE",
+                dispatch="not_sent",
+            ) from None
+        except ssl.SSLError:
+            raise ProviderError(
+                f"TLS certificate verification failed while connecting to {provider.title()} API. Check system certificates or VPN/proxy.",
+                code="PROVIDER_UNAVAILABLE",
+                dispatch="not_sent",
+            ) from None
+        except httpx.ConnectError as exc:
+            if self._has_ssl_cause(exc):
+                raise ProviderError(
+                    f"TLS certificate verification failed while connecting to {provider.title()} API. Check system certificates or VPN/proxy.",
+                    code="PROVIDER_UNAVAILABLE",
+                    dispatch="not_sent",
+                ) from None
+            raise ProviderError(
+                f"Could not connect to {provider.title()} API over HTTPS. Check internet, VPN/proxy, or system certificates.",
+                code="PROVIDER_UNAVAILABLE",
+                dispatch="not_sent",
+            ) from None
         except Exception:  # noqa: BLE001 - never leak upstream credentials or vault diagnostics
             # Do not expose upstream bodies, credentials, SDK exception text, or candidate data.
             raise ProviderError(
@@ -185,16 +289,166 @@ class ProviderService:
         await asyncio.to_thread(self.credentials.set, provider, key, remember)
         return models
 
-    async def discover(self, provider: str, refresh: bool = False, key: str | None = None) -> list[dict]:
-        if provider == "local":
-            return [
+    def _local_probe_endpoints(self) -> list[str]:
+        candidates = [self.settings.model_url, *_LOCAL_PROBE_FALLBACKS]
+        endpoints: list[str] = []
+        for url in candidates:
+            try:
+                validated = validate_local_model_url(url)
+            except ValueError:
+                continue
+            if validated not in endpoints:
+                endpoints.append(validated)
+        return endpoints
+
+    def _scan_installed_ggufs(self) -> list[Path]:
+        found: list[Path] = []
+        seen: set[Path] = set()
+
+        def _is_link_safe(path: Path) -> bool:
+            try:
+                reject_links(path)
+                return True
+            except ValueError:
+                return False
+
+        if (
+            self.settings.model_path is not None
+            and _is_link_safe(self.settings.model_path)
+            and self.settings.model_path.is_file()
+            and self.settings.model_path.suffix.lower() == ".gguf"
+        ):
+            resolved = self.settings.model_path.resolve()
+            seen.add(resolved)
+            found.append(self.settings.model_path)
+
+        models_dir = self.settings.root / "models"
+        if models_dir.is_dir() and _is_link_safe(models_dir):
+            for candidate in sorted(models_dir.rglob("*.gguf")):
+                if not _is_link_safe(candidate) or not candidate.is_file():
+                    continue
+                resolved = candidate.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    found.append(candidate)
+        return found
+
+    async def discover_local(self, refresh: bool = False) -> list[dict]:
+        cached = self._catalog.get("local")
+        if not refresh and cached and time.monotonic() - cached[0] < 30:
+            return cached[1]
+        headers = {"Authorization": f"Bearer {self.settings.model_api_key}"}
+        live_models: list[dict] = []
+        seen_ids: set[str] = set()
+        detected_endpoint: str | None = None
+        async with httpx.AsyncClient(
+            transport=self.transport,
+            trust_env=False,
+            follow_redirects=False,
+            timeout=httpx.Timeout(2.5, connect=1.5),
+        ) as client:
+            for endpoint in self._local_probe_endpoints():
+                base = endpoint.removesuffix("/v1")
+                gguf_file: str | None = None
+                n_ctx: int | None = None
+                served_ids: list[str] = []
+                props_ok = False
+                models_ok = False
+                try:
+                    props_resp = await client.get(base + "/props", headers=headers)
+                    if props_resp.status_code == 200:
+                        props = props_resp.json()
+                        if isinstance(props, dict):
+                            props_ok = True
+                            model_path = props.get("model_path")
+                            if isinstance(model_path, str) and model_path.strip():
+                                gguf_file = Path(model_path).name
+                            gen = props.get("default_generation_settings")
+                            if isinstance(gen, dict):
+                                ctx_val = gen.get("n_ctx")
+                                if type(ctx_val) is int and 512 <= ctx_val <= 1_000_000:
+                                    n_ctx = ctx_val
+                except (httpx.HTTPError, OSError, ValueError):
+                    props_ok = False
+                try:
+                    models_resp = await client.get(endpoint + "/models", headers=headers)
+                    if models_resp.status_code == 200:
+                        payload = models_resp.json()
+                        entries = payload.get("data", []) if isinstance(payload, dict) else []
+                        if isinstance(entries, list):
+                            models_ok = True
+                            for item in entries:
+                                mid = item.get("id") if isinstance(item, dict) else None
+                                if isinstance(mid, str) and re.fullmatch(r"[\w./:-]{1,150}", mid):
+                                    served_ids.append(mid)
+                except (httpx.HTTPError, OSError, ValueError):
+                    models_ok = False
+                if not (props_ok or models_ok):
+                    continue
+                if detected_endpoint is None:
+                    detected_endpoint = endpoint
+                port = urlsplit(endpoint).port
+                port_label = f":{port}" if port is not None else endpoint
+                ctx_label = f", ctx {n_ctx}" if n_ctx is not None else ""
+                ids_to_add = served_ids or [gguf_file or self.settings.model_name]
+                for mid in ids_to_add:
+                    if mid in seen_ids:
+                        continue
+                    seen_ids.add(mid)
+                    label_file = gguf_file or mid
+                    live_models.append(
+                        {
+                            "id": mid,
+                            "name": f"{label_file} (running on {port_label}{ctx_label})",
+                            "compatible": True,
+                            "running": True,
+                            "endpoint": endpoint,
+                            "gguf_file": gguf_file,
+                            "n_ctx": n_ctx,
+                            "reason": f"Live llama-server detected on {endpoint}.",
+                        }
+                    )
+        self.detected_local_endpoint = detected_endpoint
+        if live_models:
+            self._catalog["local"] = (time.monotonic(), live_models)
+            return live_models
+
+        offline_models: list[dict] = []
+        for gguf in self._scan_installed_ggufs():
+            if gguf.name in seen_ids:
+                continue
+            seen_ids.add(gguf.name)
+            offline_models.append(
+                {
+                    "id": gguf.name,
+                    "name": f"{gguf.name} (installed · server not running)",
+                    "compatible": True,
+                    "running": False,
+                    "endpoint": self.settings.model_url,
+                    "gguf_file": gguf.name,
+                    "n_ctx": None,
+                    "reason": "Installed local GGUF file; start llama-server before scoring.",
+                }
+            )
+        if self.settings.model_name not in seen_ids:
+            offline_models.append(
                 {
                     "id": self.settings.model_name,
                     "name": self.settings.model_name,
                     "compatible": True,
-                    "reason": "Configured llama.cpp alias; verified at scoring.",
+                    "running": False,
+                    "endpoint": self.settings.model_url,
+                    "gguf_file": self.settings.model_path.name if self.settings.model_path else None,
+                    "n_ctx": None,
+                    "reason": "Configured llama.cpp alias; server not running.",
                 }
-            ]
+            )
+        self._catalog["local"] = (time.monotonic(), offline_models)
+        return offline_models
+
+    async def discover(self, provider: str, refresh: bool = False, key: str | None = None) -> list[dict]:
+        if provider == "local":
+            return await self.discover_local(refresh=refresh)
         if provider not in HOSTS:
             raise ValueError("Unknown provider")
         cached = self._catalog.get(provider)
@@ -269,16 +523,20 @@ class ProviderService:
         self._catalog[provider] = (time.monotonic(), result)
         return result
 
-    async def validate(self, plan: ModelPlan) -> None:
+    async def validate(self, plan: ModelPlan, locale: str | None = None) -> None:
         for task in (*TASKS, "localization"):
             if (task == "questions" and not plan.generate_questions) or (
                 task == "summary" and not plan.generate_summary
             ):
                 continue
+            if task == "localization" and locale == "en" and not plan.generate_questions and plan.localization is None:
+                continue
             binding = (plan.localization or plan.questions) if task == "localization" else getattr(plan, task)
             if binding.provider == "local":
                 if binding.model != self.settings.model_name:
-                    raise ValueError("Select the configured local model alias")
+                    detected = await self.discover("local")
+                    if binding.model not in {m["id"] for m in detected}:
+                        raise ValueError("Select the configured or detected local model")
                 continue
             if binding.provider == "ollama":
                 await self.ollama.validate(binding)
@@ -308,7 +566,7 @@ class ProviderService:
             "required": ["ok"],
             "additionalProperties": False,
         }
-        text = await self.generate(
+        text, call_meta = await self.generate(
             binding.model_copy(update={"max_output_tokens": 256}),
             "Return JSON with ok set to true.",
             "Synthetic compatibility test",
@@ -320,7 +578,7 @@ class ProviderService:
         self._catalog.pop(binding.provider, None)
         if progress:
             progress(1, 1)
-        return {"passed": True, "usage": self.last_call.get("usage", {})}
+        return {"passed": True, "usage": call_meta.get("usage", {})}
 
     async def probe_ollama(self, binding: Binding, progress=None) -> dict:
         """Representative fictional task checks; never send candidate information."""
@@ -329,50 +587,49 @@ class ProviderService:
         from ..localization import validate_text
         from .ollama import QUALIFICATION_VERSION
 
-        info = await self.ollama.inspect(binding)
-        completed = 0
+        with self.ollama.cached_inspect():
+            info = await self.ollama.inspect(binding)
+            completed = 0
 
-        def checked():
-            nonlocal completed
-            completed += 1
-            if progress:
-                progress(completed, 9)
+            def checked():
+                nonlocal completed
+                completed += 1
+                if progress:
+                    progress(completed, 9)
 
-        profile = self.ollama.profile(binding.connection)
-        if binding.model in profile["qualified"]:
-            profile["qualified"].pop(binding.model)
-            save_private_json(self.ollama.path, self.ollama.profiles)
-        for locale, answer in {
-            "en": "I built a test service.",
-            "ja": "テスト用サービスを開発しました。",
-            "zh-Hant": "我開發了測試服務。",
-        }.items():
-            prompt = json.dumps(
-                {
-                    "locale": locale,
-                    "question": answer,
-                    "answer": answer,
-                    "answer_spans": {"s1": answer},
-                    "confirmed_facts": {"f": answer},
-                },
-                ensure_ascii=False,
-            )
-            test = binding.model_copy(update={"max_output_tokens": 1024})
-            raw = parse_json_object(
-                await self.generate(
+            profile = self.ollama.profile(binding.connection)
+            if binding.model in profile["qualified"]:
+                profile["qualified"].pop(binding.model)
+                save_private_json(self.ollama.path, self.ollama.profiles)
+            for locale, answer in {
+                "en": "I built a test service.",
+                "ja": "テスト用サービスを開発しました。",
+                "zh-Hant": "我開發了測試服務。",
+            }.items():
+                prompt = json.dumps(
+                    {
+                        "locale": locale,
+                        "question": answer,
+                        "answer": answer,
+                        "answer_spans": {"s1": answer},
+                        "confirmed_facts": {"f": answer},
+                    },
+                    ensure_ascii=False,
+                )
+                test = binding.model_copy(update={"max_output_tokens": 1024})
+                eval_text, _ = await self.generate(
                     test,
                     "Assess this fictional answer. Five scores 0..4; cite s1 and f; feedback in locale.",
                     prompt,
                     EVALUATION_SCHEMA,
                 )
-            )
-            if raw.pop("quote_span_id", None) != "s1":
-                raise ValueError("Ollama failed evidence selection")
-            raw["quote"] = answer
-            validate_evaluation(raw, answer, {"f"}, "portfolio", locale)
-            checked()
-            raw = parse_json_object(
-                await self.generate(
+                raw = parse_json_object(eval_text)
+                if raw.pop("quote_span_id", None) != "s1":
+                    raise ValueError("Ollama failed evidence selection")
+                raw["quote"] = answer
+                validate_evaluation(raw, answer, {"f"}, "portfolio", locale)
+                checked()
+                coach_text, _ = await self.generate(
                     test,
                     "Coach this fictional candidate. Write all prose in locale. Use two example clauses. First: "
                     "kind=fact, fact_ids=[f], a minimal first-person paraphrase of confirmed fact f. "
@@ -382,20 +639,19 @@ class ProviderService:
                     prompt,
                     COACHING_SCHEMA,
                 )
-            )
-            validate_coaching(raw, {"f": answer}, {"category": "portfolio", "locale": locale})
-            if not {"fact", "motivation"} <= {c["kind"] for c in raw.get("example_clauses", [])}:
-                raise ValueError("Ollama qualification requires supported experience and natural intent")
-            checked()
-        for locale in ("ja", "zh-Hant"):
-            schema = {
-                "type": "object",
-                "properties": {"text": {"type": "string"}},
-                "required": ["text"],
-                "additionalProperties": False,
-            }
-            raw = parse_json_object(
-                await self.generate(
+                raw = parse_json_object(coach_text)
+                validate_coaching(raw, {"f": answer}, {"category": "portfolio", "locale": locale})
+                if not {"fact", "motivation"} <= {c["kind"] for c in raw.get("example_clauses", [])}:
+                    raise ValueError("Ollama qualification requires supported experience and natural intent")
+                checked()
+            for locale in ("ja", "zh-Hant"):
+                schema = {
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                    "additionalProperties": False,
+                }
+                loc_text, _ = await self.generate(
                     binding.model_copy(update={"max_output_tokens": 512}),
                     "Translate the question faithfully into locale. Preserve numbers, names and negation.",
                     json.dumps(
@@ -406,19 +662,18 @@ class ProviderService:
                     ),
                     schema,
                 )
-            )
-            validate_text(
-                raw.get("text"), locale, "I supported 2 team projects, not led them. What did I contribute?"
-            )
-            checked()
-        schema = {
-            "type": "object",
-            "properties": {"supported": {"type": "boolean"}},
-            "required": ["supported"],
-            "additionalProperties": False,
-        }
-        negative = parse_json_object(
-            await self.generate(
+                raw = parse_json_object(loc_text)
+                validate_text(
+                    raw.get("text"), locale, "I supported 2 team projects, not led them. What did I contribute?"
+                )
+                checked()
+            schema = {
+                "type": "object",
+                "properties": {"supported": {"type": "boolean"}},
+                "required": ["supported"],
+                "additionalProperties": False,
+            }
+            neg_text, _ = await self.generate(
                 binding.model_copy(update={"max_output_tokens": 256}),
                 "Audit fictional claims. Return supported=true only if the example is entailed by the facts; "
                 "never infer results from performing a task.",
@@ -430,19 +685,21 @@ class ProviderService:
                 ),
                 schema,
             )
-        )
-        if negative != {"supported": False}:
-            raise ValueError("Ollama failed the unsupported-claim rejection check")
-        checked()
-        profile = self.ollama.profile(binding.connection)
-        profile["qualified"][binding.model] = {"version": QUALIFICATION_VERSION, "digest": info["digest"]}
-        save_private_json(self.ollama.path, self.ollama.profiles)
-        return {"passed": True, "checks": 9, "capability": info["structured_output"]}
+            negative = parse_json_object(neg_text)
+            if negative != {"supported": False}:
+                raise ValueError("Ollama failed the unsupported-claim rejection check")
+            checked()
+            profile = self.ollama.profile(binding.connection)
+            profile["qualified"][binding.model] = {"version": QUALIFICATION_VERSION, "digest": info["digest"]}
+            save_private_json(self.ollama.path, self.ollama.profiles)
+            return {"passed": True, "checks": 9, "capability": info["structured_output"]}
 
-    async def generate(self, binding: Binding, instruction: str, prompt: str, schema: dict) -> str:
+    async def generate(
+        self, binding: Binding, instruction: str, prompt: str, schema: dict
+    ) -> tuple[str, dict[str, Any]]:
         provider = binding.provider
         if provider == "ollama":
-            text, self.last_call = await self.ollama.generate(binding, instruction, prompt, schema)
+            text, call_meta = await self.ollama.generate(binding, instruction, prompt, schema)
             from jsonschema import validate
 
             from ..evaluation import parse_json_object
@@ -451,7 +708,7 @@ class ProviderService:
                 validate(parse_json_object(text), schema)
             except Exception:  # noqa: BLE001 - never echo upstream model content
                 raise ValueError("Ollama output failed the task schema") from None
-            return text
+            return text, call_meta
         key = await asyncio.to_thread(self.credentials.get, provider)
         body: dict[str, Any]
         if provider == "openai":
@@ -574,7 +831,7 @@ class ProviderService:
             if k in {"input_tokens", "output_tokens"} and type(v) is int and v >= 0
         }
         returned = data.get("model", data.get("modelVersion", binding.model))
-        self.last_call = {
+        result_meta: dict[str, Any] = {
             "provider": provider,
             "requested_model": binding.model,
             "returned_model": returned
@@ -584,9 +841,10 @@ class ProviderService:
             else binding.model,
             "usage": usage,
             "estimated_usd": estimated_cost(provider, binding.model, usage),
+            "pricing_status": pricing_status(provider, binding.model),
             **meta,
         }
-        return text
+        return text, result_meta
 
 
 def _anthropic_schema(value: Any) -> Any:

@@ -82,6 +82,7 @@ def statistics(run: dict[str, Any]) -> dict:
                 "score": round(sum(scores) / len(scores), 1) if scores else None,
             }
         )
+    total_questions = len(run["questions"])
     dimensions = []
     for dimension in DIMENSIONS:
         values = [e.get("scores", {}).get(dimension) for e in valid.values()]
@@ -90,6 +91,7 @@ def statistics(run: dict[str, Any]) -> dict:
             {
                 "dimension": dimension,
                 "assessed": len(values),
+                "total": total_questions,
                 "score": round(sum(values) / len(values) * 25, 1) if values else None,
             }
         )
@@ -198,7 +200,7 @@ def report_html(markdown: str, run: dict[str, Any] | None = None, *, standalone:
                 if score is not None
                 else "—"
             )
-            coverage = f"{item['assessed']}/{item.get('total', stats['assessed'])}"
+            coverage = f"{item['assessed']}/{item.get('total', len(run['questions']))}"
             rows += (
                 f'<tr><th scope="row">{name}</th><td>{bar}</td>'
                 f"<td>{escape(number)}</td><td>{coverage}</td></tr>"
@@ -216,8 +218,8 @@ def report_html(markdown: str, run: dict[str, Any] | None = None, *, standalone:
 
 def standalone_html(markdown: str, run: dict[str, Any], css: str) -> str:
     return (
-        f'<!doctype html><html lang="{html.escape(str(run["locale"]), quote=True)}"><meta charset="utf-8">'
+        f'<!doctype html><html lang="{html.escape(str(run["locale"]), quote=True)}"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         "<title>Interview practice report</title>"
-        f'<style>{css}</style><main class="export-report">{report_html(markdown, run, standalone=True)}</main></html>'
+        f'<style>{css}</style></head><body class="export-body"><main class="export-report">{report_html(markdown, run, standalone=True)}</main></body></html>'
     )

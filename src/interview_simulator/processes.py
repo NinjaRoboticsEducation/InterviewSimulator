@@ -37,32 +37,80 @@ def run(args, *, timeout=None, check=False, capture_output=False, input=None, **
         kwargs["stdin"] = subprocess.PIPE
     began = time.monotonic()
     with subprocess.Popen(args, **kwargs) as process:
-        pending_input = input
+        stdout_chunks: list[object] = []
+        stderr_chunks: list[object] = []
+        io_threads: list[threading.Thread] = []
+
+        def _write_stdin() -> None:
+            if process.stdin is None:
+                return
+            try:
+                process.stdin.write(input)
+                process.stdin.flush()
+            except OSError:
+                pass
+            finally:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+
+        def _drain(stream, bucket: list[object]) -> None:
+            if stream is None:
+                return
+            try:
+                bucket.append(stream.read())
+            except OSError:
+                pass
+            finally:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+        if input is not None:
+            t_in = threading.Thread(target=_write_stdin, daemon=True)
+            t_in.start()
+            io_threads.append(t_in)
+        if capture_output:
+            t_out = threading.Thread(target=_drain, args=(process.stdout, stdout_chunks), daemon=True)
+            t_err = threading.Thread(target=_drain, args=(process.stderr, stderr_chunks), daemon=True)
+            t_out.start()
+            t_err.start()
+            io_threads.extend((t_out, t_err))
+
         while True:
             try:
                 if cancelled.is_set():
                     raise InterruptedError("Native operation cancelled")
                 if timeout is not None and time.monotonic() - began >= timeout:
                     raise subprocess.TimeoutExpired(args, timeout)
-                stdout, stderr = process.communicate(input=pending_input, timeout=0.1)
+                process.wait(timeout=0.1)
                 break
             except subprocess.TimeoutExpired:
                 if timeout is not None and time.monotonic() - began >= timeout:
                     terminate(process)
+                    for thread in io_threads:
+                        thread.join(timeout=1)
                     raise
-                pending_input = None
             except BaseException:
                 terminate(process)
+                for thread in io_threads:
+                    thread.join(timeout=1)
                 raise
+        for thread in io_threads:
+            thread.join(timeout=2)
+        stdout = stdout_chunks[0] if stdout_chunks else None
+        stderr = stderr_chunks[0] if stderr_chunks else None
         result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
         if check:
             result.check_returncode()
         return result
 
 
-def serve_native(args) -> None:
+def serve_native(args, *, env=None) -> None:
     """Forward Ctrl+C/termination to the child even when only the wrapper is signalled."""
-    process = subprocess.Popen(args)
+    process = subprocess.Popen(args, env=env)
     previous = signal.getsignal(signal.SIGTERM)
 
     def interrupted(_signal, _frame):

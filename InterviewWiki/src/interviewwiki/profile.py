@@ -7,7 +7,6 @@ from .config import Config
 from .errors import InterviewWikiError
 from .util import ensure_within, reject_symlink_path, sha256_file
 
-
 DEFAULT_PROFILE_FILENAMES = ("Profile.png", "Profile.jpg", "Profile.jpeg")
 
 

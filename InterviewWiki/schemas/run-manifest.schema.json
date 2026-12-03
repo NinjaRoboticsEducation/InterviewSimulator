@@ -4,9 +4,9 @@
   "required": ["schema_version", "opportunity", "workflow_version", "task_kind", "execution_id", "created_at", "tool", "model", "inputs", "outputs"],
   "properties": {
     "schema_version": {"const": 2},
-    "opportunity": {"type": "string"},
+    "opportunity": {"type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"},
     "workflow_version": {"type": "string"},
-    "task_kind": {"type": "string"},
+    "task_kind": {"enum": ["full-package", "compatibility-review", "research-refresh", "requirements-review", "interview-qa", "portfolio-selection", "resume-content", "resume-render", "validation-audit"]},
     "execution_id": {"type": "string", "minLength": 8},
     "created_at": {"type": "string"},
     "tool": {"type": "string", "minLength": 1},

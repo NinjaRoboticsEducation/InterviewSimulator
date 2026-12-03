@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -84,9 +87,8 @@ class ModelPlan(BaseModel):
         return {binding.provider for binding in bindings if binding.is_cloud}
 
 
-# This is capability evidence, not the selectable model list. Discovery supplies that list.
-# Unknown IDs require a synthetic schema probe before they can be selected.
-KNOWN: dict[str, dict[str, dict[str, Any]]] = {
+_DEFAULT_PRICING_VERIFIED_UNTIL = date(2027, 12, 31)
+_DEFAULT_KNOWN: dict[str, dict[str, dict[str, Any]]] = {
     "google": {"gemini-3.8-flash": {"structured": True, "input_rate": 0.75, "output_rate": 3.75}},
     "openai": {
         "gpt-6.1-sol": {"structured": True, "input_rate": 2.0, "output_rate": 10.0},
@@ -100,14 +102,52 @@ KNOWN: dict[str, dict[str, dict[str, Any]]] = {
 }
 
 
-def estimated_cost(provider: str, model: str, usage: dict[str, int]) -> float | None:
-    from datetime import UTC, date, datetime
+def _load_pricing_config() -> tuple[date, dict[str, dict[str, dict[str, Any]]]]:
+    config_path = Path(__file__).resolve().parents[3] / "config" / "model-pricing.json"
+    try:
+        if config_path.is_file():
+            raw = json.loads(config_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cutoff_str = raw.get("pricing_verified_until")
+                models = raw.get("models")
+                cutoff = (
+                    date.fromisoformat(cutoff_str)
+                    if isinstance(cutoff_str, str)
+                    else _DEFAULT_PRICING_VERIFIED_UNTIL
+                )
+                if isinstance(models, dict):
+                    return cutoff, models
+    except (OSError, ValueError, TypeError):
+        pass
+    return _DEFAULT_PRICING_VERIFIED_UNTIL, _DEFAULT_KNOWN
 
+
+# This is capability evidence, not the selectable model list. Discovery supplies that list.
+# Unknown IDs require a synthetic schema probe before they can be selected.
+PRICING_VERIFIED_UNTIL, KNOWN = _load_pricing_config()
+
+
+def pricing_status(provider: str, model: str, today: date | None = None) -> str:
+    """Return whether pricing metadata for this provider/model is verified or unverified."""
+    if provider in {"local", "ollama"}:
+        return "not_applicable"
+    current = today or datetime.now(UTC).date()
+    if current > PRICING_VERIFIED_UNTIL:
+        return "pricing unverified"
+    rates = KNOWN.get(provider, {}).get(model, {})
+    if "input_rate" not in rates or "output_rate" not in rates:
+        return "pricing unverified"
+    return "verified"
+
+
+def estimated_cost(
+    provider: str, model: str, usage: dict[str, int], *, today: date | None = None
+) -> float | None:
     # Never silently keep using a research price beyond its validity window.
-    if datetime.now(UTC).date() > date(2026, 12, 31):
+    if pricing_status(provider, model, today=today) != "verified":
         return None
     rates = KNOWN.get(provider, {}).get(model, {})
-    if "input_rate" not in rates or not {"input_tokens", "output_tokens"} <= usage.keys():
+    if not {"input_tokens", "output_tokens"} <= usage.keys():
         return None
     return round(
         (

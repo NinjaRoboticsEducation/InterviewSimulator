@@ -171,6 +171,19 @@ def _safe(value: Any) -> str:
     return re.sub(r"([\\`*_{}\[\]()#+.!|~-])", r"\\\1", text)
 
 
+def _code_span(value: object) -> str:
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(value))
+    runs = re.findall(r"`+", text)
+    fence = "`" * (max((len(run) for run in runs), default=0) + 1)
+    if (
+        text.startswith("`")
+        or text.endswith("`")
+        or (text.startswith(" ") and text.endswith(" ") and text.strip())
+    ):
+        return f"{fence} {text} {fence}"
+    return f"{fence}{text}{fence}"
+
+
 def render_report(run: dict[str, Any]) -> str:
     locale = run["locale"]
     title, score_label, good, improve, example, why, practice = LABELS[locale]
@@ -322,7 +335,7 @@ def render_report(run: dict[str, Any]) -> str:
             lines.extend(
                 [
                     (
-                        f"{flow_labels[3]}: `{_safe(decision['policy_version'])}`; {kind}; "
+                        f"{flow_labels[3]}: {_code_span(decision['policy_version'])}; {kind}; "
                         f"{decision['candidate_count']}."
                     ),
                     "",
@@ -332,7 +345,7 @@ def render_report(run: dict[str, Any]) -> str:
             lines.extend(
                 [
                     f"{detail['source_ids']}: "
-                    + ", ".join(f"`{_safe(source_id)}`" for source_id in question["source_ids"]),
+                    + ", ".join(_code_span(source_id) for source_id in question["source_ids"]),
                     "",
                 ]
             )
@@ -344,7 +357,7 @@ def render_report(run: dict[str, Any]) -> str:
             [f"**{detail['confirmed']}**", "", *["> " + _safe(line) for line in transcript.splitlines()], ""]
         )
         raw_transcript = answer.get("raw_transcript")
-        if raw_transcript and raw_transcript != answer["text"]:
+        if not answer["skipped"] and raw_transcript and raw_transcript != answer["text"]:
             lines.extend([f"**{detail['raw']}:** {_safe(raw_transcript)}", ""])
         if evaluation is None or "score" not in evaluation:
             lines.extend([unavailable, "", f"**{example}:** {coaching_unavailable}", ""])
@@ -383,7 +396,7 @@ def render_report(run: dict[str, Any]) -> str:
             )
             lines.extend(
                 [
-                    (f"{flow_labels[6]}: {_safe(identity)}; `{_safe(provenance['rubric_version'])}`."),
+                    (f"{flow_labels[6]}: {_safe(identity)}; {_code_span(provenance['rubric_version'])}."),
                     "",
                 ]
             )
@@ -395,7 +408,7 @@ def render_report(run: dict[str, Any]) -> str:
                     "",
                     f"**{why}:** {_safe(coaching['why_it_works'])}",
                     "",
-                    f"**{detail['fact_ids']}:** {', '.join('`' + _safe(f) + '`' for f in coaching['fact_ids']) or detail['none']}",
+                    f"**{detail['fact_ids']}:** {', '.join(_code_span(f) for f in coaching['fact_ids']) or detail['none']}",
                     "",
                     f"**{detail['outline']}:** {_safe(coaching['outline'])}",
                     "",
@@ -407,7 +420,7 @@ def render_report(run: dict[str, Any]) -> str:
                 lines.extend(
                     [
                         f"**{detail['source_ids']}:** "
-                        + ", ".join("`" + _safe(item) + "`" for item in coaching["source_ids"]),
+                        + ", ".join(_code_span(item) for item in coaching["source_ids"]),
                         "",
                     ]
                 )

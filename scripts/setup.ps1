@@ -16,7 +16,6 @@ if ($DryRun) {
 }
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { throw 'Install uv first: https://docs.astral.sh/uv/getting-started/installation/' }
 $TaskSetupArgs = @('run','--no-project','--python','3.13',"$TaskProjectRoot/scripts/setup_environment.py",'--profile',$Profile,'--model',$Model)
-if ($DryRun) { $TaskSetupArgs += '--dry-run' }
 if ($InstallNative) { $TaskSetupArgs += '--install-native' }
 if ($SkipModels) { $TaskSetupArgs += '--skip-models' }
 & uv @TaskSetupArgs

@@ -6,8 +6,12 @@ import re
 def answer_spans(answer: str) -> dict[str, str]:
     """Stable exact substrings; punctuation and whitespace remain part of the source."""
     pieces = [m.group() for m in re.finditer(r"[^\n。！？!?]+[。！？!?]?|\n+", answer) if m.group().strip()]
-    # Bound the selection table without duplicating all 6,000 answer characters.
-    return {f"s{i + 1}": text[:240] for i, text in enumerate(pieces[:24])}
+    # Bound the selection table at 36 spans, reserving concluding spans on long answers.
+    if len(pieces) > 36:
+        selected = [*pieces[:28], *pieces[-8:]]
+    else:
+        selected = pieces
+    return {f"s{i + 1}": text[:240] for i, text in enumerate(selected)}
 
 
 def compact_facts(snapshot: dict, questions: list, limit: int = 10) -> dict[str, str]:

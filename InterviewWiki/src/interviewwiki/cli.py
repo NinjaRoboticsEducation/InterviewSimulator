@@ -7,10 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .config import Config
 from .errors import InterviewWikiError
-from .service import InterviewWikiService
 from .profile import profile_photo_status
+from .service import InterviewWikiService
 
 
 def _print(data: Any) -> None:
@@ -47,6 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
     search = candidate_sub.add_parser("search")
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=20)
+    search.add_argument("--include-sensitive", action="store_true")
+    search.add_argument("--include-unconfirmed", action="store_true")
 
     research = sub.add_parser("research", help="Register a captured public research snapshot")
     research_sub = research.add_subparsers(dest="research_command", required=True)
@@ -124,7 +125,7 @@ def execute(args: argparse.Namespace, service: InterviewWikiService) -> tuple[An
     if args.command == "doctor":
         result = doctor(service)
         checks = [value for key, value in result.items() if key not in {"version", "project", "schemas", "profile_photo"}]
-        return result, 0 if all(checks) and result["profile_photo"]["valid"] and result["schemas"] >= 6 else 1
+        return result, 0 if all(checks) and result["profile_photo"]["valid"] and result["schemas"] >= 8 else 1
     if args.command == "personal" and args.personal_command == "status":
         result = service.personal_status()
         return result, 0 if result["ready"] else 1
@@ -143,7 +144,12 @@ def execute(args: argparse.Namespace, service: InterviewWikiService) -> tuple[An
     if args.command == "candidate" and args.candidate_command == "migrate":
         return service.candidate_migrate(), 0
     if args.command == "candidate" and args.candidate_command == "search":
-        return service.candidate_search(args.query, args.limit), 0
+        return service.candidate_search(
+            args.query,
+            args.limit,
+            include_sensitive=args.include_sensitive,
+            include_unconfirmed=args.include_unconfirmed,
+        ), 0
     if args.command == "research" and args.research_command == "register":
         return service.research_register(
             args.reference,

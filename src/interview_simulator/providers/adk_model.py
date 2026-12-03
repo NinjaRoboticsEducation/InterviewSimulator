@@ -42,9 +42,11 @@ class CloudTextLlm(BaseLlm):
             raise ValueError("Interview text tasks do not expose model-selected tools")
         prompt = "\n".join(p.text for content in llm_request.contents for p in content.parts or [] if p.text)
         try:
-            text = await self._service.generate(self._binding, self._instruction, prompt, self._schema)
+            text, meta = await self._service.generate(
+                self._binding, self._instruction, prompt, self._schema
+            )
         except ProviderError as exc:
             self._failure = exc
             raise
-        self._metadata = dict(self._service.last_call)
+        self._metadata = dict(meta)
         yield LlmResponse(content=genai.types.Content(role="model", parts=[genai.types.Part(text=text)]))

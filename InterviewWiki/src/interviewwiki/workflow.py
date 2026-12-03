@@ -13,7 +13,6 @@ from .opportunity import ingest_opportunity, load_opportunity
 from .profile import profile_photo_status
 from .util import operation_lock, read_json, sha256_file, sha256_paths, utc_now, write_json, write_text
 
-
 WORKFLOW_VERSION = "0.2.1"
 
 

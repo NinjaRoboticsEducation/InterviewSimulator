@@ -17,6 +17,15 @@ from ..files import private_directory, reject_links
 from .base import ProviderError
 
 
+def _read_private_json(path: Path) -> dict:
+    reject_links(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags)
+    with os.fdopen(descriptor, "r", encoding="utf-8") as file:
+        data = json.load(file)
+    return data if isinstance(data, dict) else {}
+
+
 def save_private_json(path: Path, value: dict) -> None:
     private_directory(path.parent)
     reject_links(path)
@@ -26,6 +35,7 @@ def save_private_json(path: Path, value: dict) -> None:
             json.dump(value, file, ensure_ascii=False, indent=2)
             file.flush()
             os.fsync(file.fileno())
+        os.chmod(name, 0o600)
         Path(name).replace(path)
     finally:
         Path(name).unlink(missing_ok=True)
@@ -48,15 +58,55 @@ class Credentials:
         self._keys: dict[str, str] = {}
         self._disconnected: set[str] = set()
         self.path = root / "credential-profiles.json"
+        self.installation_path = root / "installation.json"
         reject_links(self.path)
-        device = hashlib.sha256(f"{platform.node()}:{uuid.getnode()}:{root.resolve()}".encode()).hexdigest()
+        reject_links(self.installation_path)
+        legacy_device = hashlib.sha256(
+            f"{platform.node()}:{uuid.getnode()}:{root.resolve()}".encode()
+        ).hexdigest()
         private_directory(root)
         lock_path = root / "credential-profiles.lock"
         reject_links(lock_path)
         with FileLock(lock_path, timeout=10):
-            value = json.loads(self.path.read_text()) if self.path.exists() else {}
-            if value.get("device") != device:
-                value = {"device": device, "installation": uuid.uuid4().hex, "remembered": []}
+            value = _read_private_json(self.path) if self.path.exists() else {}
+            installation_id: str | None = None
+            if self.installation_path.exists():
+                raw_inst = _read_private_json(self.installation_path).get("installation_id")
+                if isinstance(raw_inst, str) and re.fullmatch(r"[a-f0-9]{32}", raw_inst):
+                    installation_id = raw_inst
+            if installation_id is not None:
+                if value.get("installation") == installation_id and isinstance(
+                    value.get("remembered"), list
+                ):
+                    if value.get("device") != installation_id:
+                        value = {**value, "device": installation_id}
+                        save_private_json(self.path, value)
+                else:
+                    value = {
+                        "device": installation_id,
+                        "installation": installation_id,
+                        "remembered": [],
+                    }
+                    save_private_json(self.path, value)
+            elif (
+                value.get("device") == legacy_device
+                and isinstance(value.get("installation"), str)
+                and re.fullmatch(r"[a-f0-9]{32}", value["installation"])
+                and isinstance(value.get("remembered"), list)
+            ):
+                # Migrate legacy MAC/hostname-bound profiles seamlessly to a stable installation_id.
+                installation_id = value["installation"]
+                save_private_json(self.installation_path, {"installation_id": installation_id})
+                value = {**value, "device": installation_id}
+                save_private_json(self.path, value)
+            else:
+                installation_id = uuid.uuid4().hex
+                save_private_json(self.installation_path, {"installation_id": installation_id})
+                value = {
+                    "device": installation_id,
+                    "installation": installation_id,
+                    "remembered": [],
+                }
                 save_private_json(self.path, value)
             self.metadata = value
 

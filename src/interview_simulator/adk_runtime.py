@@ -20,6 +20,8 @@ from .provenance import model_identity
 from .providers import ModelPlan, ProviderError, ProviderService
 from .storage import Store
 
+_DEFAULT_MODEL_IDENTITY = model_identity
+
 # LiteLLM otherwise fetches a remote price map during import. Candidate work
 # must remain local even when a network connection exists.
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
@@ -99,6 +101,50 @@ class LocalAdk:
         self.store: Store | None = None
         self.run_id: str | None = None
         self._pending_outputs: list[tuple[str, int, str]] = []
+        self._props_cache: dict[str, Any] | None = None
+        self._session_service: Any = None
+        self._http_client: Any = None
+
+    async def close(self) -> None:
+        if self._http_client is not None:
+            await self._http_client.aclose()
+            self._http_client = None
+        if self._session_service is not None:
+            await self._session_service.db_engine.dispose()
+            self._session_service = None
+        self._props_cache = None
+
+    def _get_session_service(self):
+        if self._session_service is None:
+            from google.adk.sessions import DatabaseSessionService
+            from sqlalchemy.pool import NullPool
+
+            db_path = self.settings.state_root / "adk-sessions.sqlite"
+            private_database(db_path)
+            self._session_service = DatabaseSessionService(
+                db_url=f"sqlite+aiosqlite:///{db_path}", poolclass=NullPool
+            )
+        return self._session_service
+
+    def _get_http_client(self):
+        if self._http_client is None:
+            import httpx
+
+            self._http_client = httpx.AsyncClient(trust_env=False, follow_redirects=False)
+        return self._http_client
+
+    async def _fetch_props(self, transport) -> dict[str, Any]:
+        if self._props_cache is not None:
+            return self._props_cache
+        headers = {"Authorization": "Bearer " + self.settings.model_api_key}
+        base = self.settings.model_url.removesuffix("/v1")
+        props = await transport.get(base + "/props", headers=headers, timeout=10)
+        props.raise_for_status()
+        data = props.json()
+        if not isinstance(data, dict):
+            raise InputBudgetError("Local context metadata is invalid")
+        self._props_cache = data
+        return data
 
     def _settle_outputs(self, status: str, diagnostic: dict | None = None) -> None:
         if self.store and self.run_id:
@@ -113,6 +159,9 @@ class LocalAdk:
             else getattr(self.plan, task)
         )
         if binding.provider == "local":
+            if model_identity is _DEFAULT_MODEL_IDENTITY:
+                props = await self._fetch_props(self._get_http_client())
+                return {**await model_identity(self.settings, props=props), "provider": "local"}
             return {**await model_identity(self.settings), "provider": "local"}
         if binding.provider == "ollama" and self.providers:
             info = await self.providers.ollama.validate(binding)
@@ -137,9 +186,8 @@ class LocalAdk:
         headers = {"Authorization": "Bearer " + self.settings.model_api_key}
         base = self.settings.model_url.removesuffix("/v1")
         try:
-            props = await transport.get(base + "/props", headers=headers, timeout=10)
-            props.raise_for_status()
-            context = props.json().get("default_generation_settings", {}).get("n_ctx")
+            props = await self._fetch_props(transport)
+            context = props.get("default_generation_settings", {}).get("n_ctx")
             formatted = await transport.post(
                 base + "/apply-template",
                 headers=headers,
@@ -184,18 +232,13 @@ class LocalAdk:
         schema: dict[str, Any] | None = None,
         invocation_id: str | None = None,
     ) -> str:
-        import httpx
         from google import genai
         from google.adk import Agent, Runner, Workflow
         from google.adk.models.base_llm import BaseLlm
         from google.adk.models.lite_llm import LiteLlm
-        from google.adk.sessions import DatabaseSessionService
         from openai import AsyncOpenAI
-        from sqlalchemy.pool import NullPool
 
-        db_path = self.settings.state_root / "adk-sessions.sqlite"
-        private_database(db_path)
-        service = DatabaseSessionService(db_url=f"sqlite+aiosqlite:///{db_path}", poolclass=NullPool)
+        service = self._get_session_service()
         task = {
             "answer_assessor": "evaluation",
             "answer_coach": "coaching",
@@ -211,7 +254,7 @@ class LocalAdk:
         client = None
         cloud_model = None
         if binding.provider == "local":
-            transport = httpx.AsyncClient(trust_env=False, follow_redirects=False)
+            transport = self._get_http_client()
             client = AsyncOpenAI(
                 base_url=self.settings.model_url,
                 api_key=self.settings.model_api_key,
@@ -325,9 +368,8 @@ class LocalAdk:
                 )
             raise
         finally:
-            if client:
+            if client is not None and self._http_client is None:
                 await client.close()
-            await service.db_engine.dispose()
         assert final is not None
         self.call_metadata = cloud_model.metadata if cloud_model else {}
         return final
@@ -375,8 +417,15 @@ class LocalAdk:
                     if span not in payload["answer_spans"]:
                         raise ValueError("Select a supplied quote span ID")
                     raw["quote"] = payload["answer_spans"][span]
+                company_name = question.get("company")
+                protected = (company_name,) if isinstance(company_name, str) and company_name else ()
                 result = validate_evaluation(
-                    raw, answer, set(facts), question["category"], question["locale"]
+                    raw,
+                    answer,
+                    set(facts),
+                    question["category"],
+                    question["locale"],
+                    protected=protected,
                 )
                 if await self._identity("evaluation") != before:
                     raise ValueError("The loaded model changed while assessing this answer")
@@ -441,6 +490,8 @@ class LocalAdk:
                         "answer_coach", instruction, payload, COACHING_SCHEMA, invocation_id
                     )
                 )
+                coach_meta = dict(self.call_metadata)
+                audit_meta: dict[str, Any] | None = None
                 result = validate_coaching(raw, facts, question)
                 if "example_clauses" in result:
                     audit_schema = _object_schema(
@@ -485,6 +536,7 @@ class LocalAdk:
                             audit_schema,
                         )
                     )
+                    audit_meta = dict(self.call_metadata)
                     if (
                         set(audit) != {"supported", "reason", "clause_indices"}
                         or type(audit.get("supported")) is not bool
@@ -517,12 +569,14 @@ class LocalAdk:
                     raise ValueError("The loaded model changed while coaching this answer")
                 result["provenance"] = {
                     **before,
-                    **self.call_metadata,
+                    **coach_meta,
                     "prompt_sha256": "sha256:" + hashlib.sha256(instruction.encode()).hexdigest(),
                     "coaching_version": "grounded-natural-example-v4",
                     "contract_version": CONTRACT_VERSION,
                     "invocation_id": invocation_id,
                 }
+                if audit_meta is not None:
+                    result["audit_provenance"] = {**before, **audit_meta}
                 return result
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 last_error = exc

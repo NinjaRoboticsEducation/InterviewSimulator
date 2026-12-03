@@ -18,6 +18,9 @@ from .profile import resolve_profile_photo
 from .schemas import validate_data
 from .util import operation_lock, read_json, write_text
 
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+PLACEHOLDER_RE = re.compile(r"\{\{([A-Za-z0-9_]+)\}\}")
+
 
 def _text(value: object) -> str:
     return html.escape(str(value or ""), quote=True)
@@ -62,7 +65,7 @@ def _contact(candidate: dict[str, Any], locale: str, title: str) -> str:
             rendered = f'<a href="mailto:{_text(value)}">{_text(value)}</a>'
         elif key == "phone":
             tel = re.sub(r"[^+0-9]", "", value)
-            rendered = f'<a href="tel:{_text(tel)}">{_text(value)}</a>'
+            rendered = f'<a href="tel:{_text(tel)}">{_text(value)}</a>' if tel else _text(value)
         elif key in {"website", "linkedin", "youtube"} and value.startswith("https://"):
             label = re.sub(r"^https://", "", value).rstrip("/")
             rendered = f'<a href="{_text(value)}" target="_blank" rel="noopener noreferrer">{_text(label)}</a>'
@@ -158,14 +161,16 @@ def _main(content: dict[str, Any]) -> str:
         f'<p data-block-id="{_text(item["block_id"])}" data-fact-ids="{_facts(item)}">{_text(item["text"])}{_links(item)}</p>'
         for item in content["self_pr"]
     )
-    heading = lambda title: f'<div class="section-heading"><h2>{_text(title)}</h2></div>'
+    def _heading(title: str) -> str:
+        return f'<div class="section-heading"><h2>{_text(title)}</h2></div>'
+
     return (
         f'<main class="main"><header><h1 class="headline">{_text(content["headline"])}</h1></header>'
-        f'<section class="section intro-section" data-section-id="self-introduction">{heading(labels["self_introduction"])}{introductions}</section>'
+        f'<section class="section intro-section" data-section-id="self-introduction">{_heading(labels["self_introduction"])}{introductions}</section>'
         f'<div class="signal-strip" data-section-id="signals">{signals}</div>'
-        f'<section class="section" data-section-id="professional-experience">{heading(labels["professional_experience"])}{"".join(experiences)}{earlier}</section>'
-        f'<section class="section" data-section-id="personal-expertise">{heading(labels["expertise"])}<div class="expertise-grid">{expertise}</div></section>'
-        f'<section class="section" data-section-id="self-pr">{heading(labels["self_pr"])}<div class="self-pr">{self_pr}</div></section>'
+        f'<section class="section" data-section-id="professional-experience">{_heading(labels["professional_experience"])}{"".join(experiences)}{earlier}</section>'
+        f'<section class="section" data-section-id="personal-expertise">{_heading(labels["expertise"])}<div class="expertise-grid">{expertise}</div></section>'
+        f'<section class="section" data-section-id="self-pr">{_heading(labels["self_pr"])}<div class="self-pr">{self_pr}</div></section>'
         '</main>'
     )
 
@@ -206,20 +211,26 @@ def render_resume(config: Config, reference: str, *, create_pdf: bool | str = Fa
             shutil.copy2(photo, assets_root / photo_name)
 
         template = (config.resume_template / "index.html.tpl").read_text(encoding="utf-8")
-        rendered = (
-            template.replace("{{TITLE}}", _text(f"{metadata['company']} - {metadata['role']} - Resume"))
-            .replace("{{RESUME_EN}}", _locale_page("en", data["locales"]["en"], candidate, photo_name))
-            .replace("{{RESUME_JA}}", _locale_page("ja", data["locales"]["ja"], candidate, photo_name))
-        )
+        html_slots = {
+            "TITLE": _text(f"{metadata['company']} - {metadata['role']} - Resume"),
+            "RESUME_EN": _locale_page("en", data["locales"]["en"], candidate, photo_name),
+            "RESUME_JA": _locale_page("ja", data["locales"]["ja"], candidate, photo_name),
+        }
+        rendered = PLACEHOLDER_RE.sub(lambda match: html_slots.get(match.group(1), match.group(0)), template)
         html_path = resume_root / "index.html"
         write_text(html_path, rendered)
 
         palette = (config.settings.get("resume") or {}).get("palette") or {}
         css = (config.resume_template / "styles.css.tpl").read_text(encoding="utf-8")
+        css_slots: dict[str, str] = {}
         for key in ("paper", "sheet", "ink", "muted", "line", "panel", "deep", "accent", "accent_secondary", "gold"):
             if key not in palette:
                 raise InterviewWikiError(f"Missing resume palette color: {key}")
-            css = css.replace("{{" + key + "}}", str(palette[key]))
+            color = str(palette[key]).strip()
+            if not HEX_COLOR_RE.fullmatch(color):
+                raise InterviewWikiError(f"Invalid resume palette color for {key}: {color}")
+            css_slots[key] = color
+        css = PLACEHOLDER_RE.sub(lambda match: css_slots.get(match.group(1), match.group(0)), css)
         write_text(resume_root / "styles.css", css)
         write_text(resume_root / "script.js", (config.resume_template / "script.js").read_text(encoding="utf-8"))
 
@@ -275,7 +286,7 @@ def _render_single_pdf(html_path: Path, pdf_path: Path, locale: str) -> None:
 def _validate_pdf_privacy(pdf_path: Path) -> None:
     reader = PdfReader(str(pdf_path))
     text = "\n".join((page.extract_text() or "") for page in reader.pages)
-    if "file://" in text or re.search(r"/(?:Users|Volumes)/", text) or re.search(r"[A-Za-z]:\\\\Users\\\\", text):
+    if "file://" in text or re.search(r"/(?:Users|Volumes|home)/", text) or re.search(r"[A-Za-z]:\\Users\\", text):
         raise InterviewWikiError(f"Generated PDF contains a local filesystem path: {pdf_path.name}")
 
 

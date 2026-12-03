@@ -32,38 +32,54 @@ class WikiAdapter:
 
     def list_opportunities(self) -> list[Opportunity]:
         results = []
+        status = candidate_status(self.config, allow_uv=False)
         for path in sorted(self.config.job_descriptions.glob("*/*/opportunity.yaml")):
             if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
                 continue
             ref = "/".join(path.relative_to(self.config.job_descriptions).parts[:2])
             try:
-                results.append(self.inspect(ref))
+                results.append(self._inspect(ref, status=status))
             except Exception as exc:  # noqa: BLE001 - list other jobs if one package is malformed
                 results.append(Opportunity(ref, ref.split("/")[0], ref.split("/")[1], False, (str(exc),)))
         return results
 
     def inspect(self, reference: str) -> Opportunity:
+        return self._inspect(reference, status=None)
+
+    def _inspect(self, reference: str, *, status: dict[str, Any] | None) -> Opportunity:
+        parsed_ref = parse_ref(reference)
+        reject_links(self.config.opportunity_source(parsed_ref) / "opportunity.yaml")
         parsed, metadata = load_opportunity(self.config, reference)
         reasons: list[str] = []
-        status = candidate_status(self.config, allow_uv=False)
-        if status["personal_wiki"].get("strict_lint") != "passed":
+        resolved_status = status if status is not None else candidate_status(self.config, allow_uv=False)
+        if resolved_status["personal_wiki"].get("strict_lint") != "passed":
             reasons.append("PersonalWiki strict review has not passed")
-        if not status["current"]:
-            reasons.append("Candidate facts are missing or stale; run manual migration")
+        if not resolved_status["current"]:
+            reasons.append("Candidate facts are missing or stale; run interviewwiki candidate migrate")
         output = self.config.opportunity_output(parsed)
         manifest_path = output / "Reports/run-manifest.json"
+        reject_links(manifest_path)
         if not manifest_path.is_file():
             reasons.append("Preparation package is missing")
-        elif status["current"]:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if manifest.get("task_kind") != "full-package" or not manifest.get("completed_at"):
-                reasons.append("Complete the full interview package first")
-            report = validate_run(
-                self.config, reference, strict=True, task_kind="full-package", write_report=False
-            )
-            reasons.extend(
-                str(issue["message"]) for issue in report["issues"] if issue["severity"] == "error"
-            )
+        elif resolved_status["current"]:
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                reasons.append(f"Preparation manifest is unreadable or invalid JSON: {exc}")
+                manifest = None
+            if manifest is not None:
+                if (
+                    not isinstance(manifest, dict)
+                    or manifest.get("task_kind") != "full-package"
+                    or not manifest.get("completed_at")
+                ):
+                    reasons.append("Complete the full interview package first")
+                report = validate_run(
+                    self.config, reference, strict=True, task_kind="full-package", write_report=False
+                )
+                reasons.extend(
+                    str(issue["message"]) for issue in report["issues"] if issue["severity"] == "error"
+                )
         return Opportunity(
             reference,
             str(metadata.get("company", parsed[0])),

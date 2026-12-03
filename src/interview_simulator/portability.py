@@ -14,11 +14,49 @@ from pathlib import Path
 
 from filelock import FileLock
 
-from .adk_runtime import InterviewFlow
 from .config import Settings
 from .files import private_directory, reject_links
 from .storage import Store
 from .wiki import WikiAdapter
+
+_MAX_MANIFEST_BYTES = 10_000_000
+_MAX_ENTRY_BYTES = 1_000_000_000
+_MAX_TOTAL_BYTES = 5_000_000_000
+_STREAM_CHUNK = 65_536
+
+
+def _read_zip_bounded(archive: zipfile.ZipFile, name: str, *, max_bytes: int) -> bytes:
+    buf = bytearray()
+    with archive.open(name, "r") as stream:
+        while chunk := stream.read(_STREAM_CHUNK):
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise ValueError("Archive is too large")
+    return bytes(buf)
+
+
+def _extract_zip_entry(
+    archive: zipfile.ZipFile,
+    name: str,
+    target: Path,
+    *,
+    expected_digest: str,
+    max_entry_bytes: int,
+    remaining_total: int,
+) -> int:
+    digest = hashlib.sha256()
+    written = 0
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with archive.open(name, "r") as stream, target.open("wb") as out:
+        while chunk := stream.read(_STREAM_CHUNK):
+            written += len(chunk)
+            if written > max_entry_bytes or written > remaining_total:
+                raise ValueError("Archive is too large")
+            digest.update(chunk)
+            out.write(chunk)
+    if "sha256:" + digest.hexdigest() != expected_digest:
+        raise ValueError(f"Archive checksum failed: {name}")
+    return written
 
 
 def _hash(data: bytes) -> str:
@@ -103,7 +141,7 @@ def import_state(settings: Settings, archive_path: Path) -> None:
             entries = archive.namelist()
             if len(entries) != len(set(entries)) or "manifest.json" not in entries or len(entries) > 10000:
                 raise ValueError("Invalid or duplicate archive entries")
-            manifest = json.loads(archive.read("manifest.json"))
+            manifest = json.loads(_read_zip_bounded(archive, "manifest.json", max_bytes=_MAX_MANIFEST_BYTES))
             expected = manifest.get("files")
             if (
                 manifest.get("format") != 1
@@ -111,7 +149,7 @@ def import_state(settings: Settings, archive_path: Path) -> None:
                 or set(entries) != set(expected) | {"manifest.json"}
             ):
                 raise ValueError("Archive manifest does not match its contents")
-            total = 0
+            declared_total = 0
             for name in expected:
                 parts = Path(name).parts
                 if (
@@ -127,25 +165,39 @@ def import_state(settings: Settings, archive_path: Path) -> None:
                 ):
                     raise ValueError("Unsafe archive path")
                 info = archive.getinfo(name)
-                total += info.file_size
-                if info.file_size > 1_000_000_000 or total > 5_000_000_000:
+                declared_total += info.file_size
+                if info.file_size > _MAX_ENTRY_BYTES or declared_total > _MAX_TOTAL_BYTES:
                     raise ValueError("Archive is too large")
             if "state/question-bank.sqlite" not in expected:
                 raise ValueError("Missing question-bank database")
             with tempfile.TemporaryDirectory(prefix="sim-restore-") as scratch:
                 stage = Path(scratch)
+                actual_total = 0
                 for name, digest in expected.items():
-                    data = archive.read(name)
-                    if _hash(data) != digest:
-                        raise ValueError(f"Archive checksum failed: {name}")
-                    target = stage / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(data)
+                    actual_total += _extract_zip_entry(
+                        archive,
+                        name,
+                        stage / name,
+                        expected_digest=digest if isinstance(digest, str) else "",
+                        max_entry_bytes=_MAX_ENTRY_BYTES,
+                        remaining_total=_MAX_TOTAL_BYTES - actual_total,
+                    )
                 staged_db = stage / "state/question-bank.sqlite"
-                with sqlite3.connect(staged_db) as db:
-                    if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                        raise ValueError("Restored database failed integrity check")
-                    rows = db.execute("SELECT run_id, opportunity FROM runs").fetchall()
+                try:
+                    with sqlite3.connect(staged_db) as db:
+                        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                            raise ValueError("Restored database failed integrity check")
+                        rows = db.execute("SELECT run_id, opportunity FROM runs").fetchall()
+                except sqlite3.DatabaseError as exc:
+                    raise ValueError("Restored database failed integrity check") from exc
+                staged_adk = stage / "state/adk-sessions.sqlite"
+                if staged_adk.exists():
+                    try:
+                        with sqlite3.connect(staged_adk) as adk_db:
+                            if adk_db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                                raise ValueError("Restored ADK session database failed integrity check")
+                    except sqlite3.DatabaseError as exc:
+                        raise ValueError("Restored ADK session database failed integrity check") from exc
                 expected_runs = {(r["run_id"], r["opportunity"]) for r in manifest["runs"]}
                 if set(rows) != expected_runs:
                     raise ValueError("Archive run inventory disagrees with database")
@@ -159,20 +211,36 @@ def import_state(settings: Settings, archive_path: Path) -> None:
                     if not any(name.startswith(base) for name in expected):
                         raise ValueError(f"Missing simulation artifacts for {run_id}")
                     destinations.append((stage / base, folder))
-                for source, target in destinations:
-                    private_directory(target.parent)
-                    shutil.copytree(source, target)
-                    if os.name != "nt":
-                        for file in target.iterdir():
-                            file.chmod(0o600)
-                for name in ("question-bank.sqlite", "adk-sessions.sqlite"):
-                    source = stage / "state" / name
-                    if source.exists():
-                        target = settings.state_root / name
-                        reject_links(target)
-                        shutil.copy2(source, target)
+                created_folders: list[Path] = []
+                created_dbs: list[Path] = []
+                try:
+                    for source, target in destinations:
+                        private_directory(target.parent)
+                        shutil.copytree(source, target)
+                        created_folders.append(target)
                         if os.name != "nt":
-                            target.chmod(0o600)
+                            for file in target.iterdir():
+                                file.chmod(0o600)
+                    for name in ("question-bank.sqlite", "adk-sessions.sqlite"):
+                        source = stage / "state" / name
+                        if source.exists():
+                            target = settings.state_root / name
+                            reject_links(target)
+                            temp_target = target.with_name(target.name + ".restore-tmp")
+                            reject_links(temp_target)
+                            shutil.copy2(source, temp_target)
+                            if os.name != "nt":
+                                temp_target.chmod(0o600)
+                            os.replace(temp_target, target)
+                            created_dbs.append(target)
+                except BaseException:
+                    for db_path in created_dbs:
+                        db_path.unlink(missing_ok=True)
+                    for name in ("question-bank.sqlite", "adk-sessions.sqlite"):
+                        (settings.state_root / f"{name}.restore-tmp").unlink(missing_ok=True)
+                    for folder in reversed(created_folders):
+                        shutil.rmtree(folder, ignore_errors=True)
+                    raise
 
 
 def delete_run(settings: Settings, run_id: str) -> None:
@@ -196,6 +264,8 @@ def delete_run(settings: Settings, run_id: str) -> None:
             )
 
         async def remove_session():
+            from .adk_runtime import InterviewFlow
+
             service = InterviewFlow(settings)._service()
             try:
                 session = await service.get_session(

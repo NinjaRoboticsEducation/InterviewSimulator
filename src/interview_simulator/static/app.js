@@ -1,5 +1,5 @@
 let run=null, recorder=null, chunks=[], stream=null, submitting=false, pendingSubmission=null, answerMode='text', rawTranscript=null;
-let reviewCursor=null; const drafts=new Map();
+let reviewCursor=null; const drafts=new Map(), opportunityLabels=new Map();
 const el=id=>document.getElementById(id), w=(key,args={})=>window.workspaceText?.(key,args)||key;
 const setStatusState=(node,state)=>{if(!node?.setAttribute)return;if(state)node.setAttribute('data-state',state);else node.removeAttribute('data-state');};
 const msg=(s,isError=false)=>{const statusEl=el('status');statusEl.textContent=s;setStatusState(statusEl,isError?'error':null);};
@@ -36,8 +36,8 @@ async function response(path, options={}) {
     const r=await fetch(path,{...options,signal:controller.signal,headers});
     if(epoch!==sessionEpoch)throw new DOMException('Stale operation','AbortError');
     if(!r.ok){let value;try{value=await r.json();}catch{value={detail:w('The server could not complete this request. Your saved work is kept. Reload and try again.')};}const failure=value.failure;
-      const detail=failure?failureText(failure):w(value.detail);
-      const error=new Error(detail===value.detail&&window.uiLocale?.()!=='en'?w('Request needs attention. Check settings and saved interview state.'):detail||w('Request needs attention. Check settings and saved interview state.'));
+      const detail=failure?failureText(failure,value.detail):w(value.detail);
+      const error=new Error(!failure&&detail===value.detail&&window.uiLocale?.()!=='en'?w('Request needs attention. Check settings and saved interview state.'):detail||w('Request needs attention. Check settings and saved interview state.'));
       error.status=r.status;error.failure=failure;throw error;}
     return r;
   }catch(e){if(e.name==='AbortError'||e.status)throw e;throw new Error(w('Connection lost. Check the server and try again.'));}
@@ -73,8 +73,8 @@ function controls(){
 }
 async function jobs(){
   const selected=el('job').value;
-  const items=await api('/api/opportunities');el('job').replaceChildren();
-  for(const j of items){const o=document.createElement('option');o.value=j.reference;o.textContent=j.company+' — '+j.role+(j.ready?'':' ('+tr('notReady')+': '+j.reasons.join('; ')+')');o.disabled=!j.ready;el('job').append(o);}
+  const items=await api('/api/opportunities');el('job').replaceChildren();opportunityLabels.clear();
+  for(const j of items){const label=j.company+' — '+j.role;opportunityLabels.set(j.reference,label);const o=document.createElement('option');o.value=j.reference;o.textContent=label+(j.ready?'':' ('+tr('notReady')+': '+j.reasons.join('; ')+')');o.disabled=!j.ready;el('job').append(o);}
   if(selected)el('job').value=selected;
   await updateHistory();
 }
@@ -93,13 +93,15 @@ function show(v){
   el('evaluate').hidden=v.status!=='answered';el('stop').hidden=true;
   if(el('progress'))el('progress').textContent=v.question?w('Question {n} of 10',{n:v.question.ordinal}):w('{n} of 10 confirmed',{n:v.answered||0});
   if(el('interview-progress'))el('interview-progress').value=v.answered||0;
-  if(el('run-label'))el('run-label').textContent=v.opportunity||'';
+  if(el('run-label'))el('run-label').textContent=(v.company&&v.role)?`${v.company} — ${v.role}`:(opportunityLabels.get(v.opportunity)||v.opportunity||'');
+  if(el('save-state'))el('save-state').textContent='';
   if(el('continue-forward'))el('continue-forward').hidden=true;
   if(el('answer-review'))el('answer-review').hidden=true;
   if(v.question)el('answer').value=drafts.get(v.question.event_id)||'';
   goScreen(v.status==='cancelled'?'job-screen':'interview-screen');
   for(const id of ['retry-preparation','baseline-preparation'])if(el(id))el(id).hidden=v.status!=='preparation_failed';
-  if(v.status==='preparation_failed')msg(w('Preparation needs attention. Retry or use native fixed questions.')+' '+failureText(v.preparation_error),true);
+  const prepFail=failureText(v.preparation_error);
+  if(v.status==='preparation_failed')msg(w('Preparation needs attention. Retry or use native fixed questions.')+(prepFail?' '+prepFail:''),true);
   acknowledged=false;controls();
   if(v.question){const event=v.question.event_id;
     api(`/api/runs/${v.run_id}/present/${v.question.ordinal}/${event}`,{method:'POST'}).then(()=>{
@@ -122,7 +124,7 @@ async function send(skipped){
   pendingSubmission=pendingSubmission||{runId:run.run_id,url:reviewCursor!==null?`/api/runs/${run.run_id}/answers/${reviewCursor}`:`/api/runs/${run.run_id}/answers`,method:reviewCursor!==null?'PUT':'POST',body:reviewCursor!==null?{text:skipped?'':el('answer').value,submission_id:crypto.randomUUID(),revision:run.revision,skipped}:{ordinal:run.question.ordinal,text:skipped?'':el('answer').value,submission_id:crypto.randomUUID(),input_mode:answerMode,skipped,raw_transcript:skipped?null:rawTranscript,revision:run.revision}};
   controls();
   try{const v=await api(pendingSubmission.url||`/api/runs/${pendingSubmission.runId}/answers`,{method:pendingSubmission.method||'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pendingSubmission.body)});
-    const edited=reviewCursor!==null;drafts.delete(run.question.event_id);pendingSubmission=null;answerMode='text';rawTranscript=null;el('answer').value='';show(edited?await api('/api/runs/'+run.run_id):v);if(edited)await reviewAnswers(true);if(el('save-state'))el('save-state').textContent=w('Answer saved');
+    const edited=reviewCursor!==null;drafts.delete(run.question.event_id);pendingSubmission=null;answerMode='text';rawTranscript=null;el('answer').value='';const nextRun=edited?await api('/api/runs/'+run.run_id):v;show(nextRun);if(edited)await reviewAnswers(true);if(el('save-state')&&(edited||!nextRun.question))el('save-state').textContent=w('Answer saved');
   }catch(e){if(e.status===400||e.status===409||e.status===422)pendingSubmission=null;msg(e.message,true);}
   finally{busy=false;submitting=false;controls();}
 }
@@ -196,8 +198,8 @@ async function recordAnswer(append=false){
         if(!operation.controller.signal.aborted&&mediaOperation===operation&&run?.run_id===context.runId&&run?.question?.event_id===context.eventId){
           if(typeof v.text!=='string'||!v.text.trim())throw new Error(w('No speech was recognized. Your previous answer is kept.'));
           el('answer').value=append?context.base+'\n\n'+v.text:v.text;
-          // Raw audio text excludes the typed/edited base; report labels it as recorded segments only.
-          rawTranscript=v.text;
+          // Preserve prior recorded segments when extending a voice recording.
+          rawTranscript=append&&context.raw?context.raw+'\n\n'+v.text:v.text;
           drafts.set(context.eventId,el('answer').value);answerMode='voice';
           if(v.limited)el('recording-warning').textContent=w('This segment reached three minutes. Only the first three minutes were transcribed.');
           msg(answerLength()>6000?w('Shorten your answer to 6,000 characters before confirming. Your full draft is kept.'):tr('review'),answerLength()>6000);
@@ -220,7 +222,7 @@ async function pollReport(runId){
   if(run?.run_id!==runId)return;
   run.report_state=v.report_state;run.assessment_version=v.assessment_version;
   if(v.status==='running'){if(el('report-progress'))el('report-progress').textContent=w('{scored}/10 scored · {examples}/10 examples ready',{scored:v.assessed,examples:v.examples_ready||0});if(el('stop-report'))el('stop-report').hidden=false;busy=true;controls();msg(`${tr('progress')}: ${v.processed}/10 ${tr('processed')}, ${v.assessed}/10 ${tr('scored')}.`);pollTimer=setTimeout(()=>pollReport(runId).catch(e=>{busy=false;controls();msg(e.message,true);}),2000);}
-  else{busy=false;controls();if(el('stop-report'))el('stop-report').hidden=true;if(v.status==='done'){if(el('report-progress'))el('report-progress').textContent=w('{scored}/10 scored · {examples}/10 examples ready',{scored:v.assessed,examples:v.examples_ready||0})+' · '+w(v.report_state==='complete'?'Final report':'Draft report')+failureText(v.failure);el('report').innerHTML=v.html||'';if(!v.html)el('report').textContent=v.report;for(const [id,name] of [['download-md','Markdown'],['download-html','HTML']])el(id).textContent=w(v.report_state==='complete'?'Download {format}':'Download draft {format}',{format:name});goScreen('report-screen');msg(tr('saved')+': '+v.path);await updateHistory();}else msg(v.error||tr('retry'),true);}
+  else{busy=false;controls();if(el('stop-report'))el('stop-report').hidden=true;if(v.status==='done'){const failNote=failureText(v.failure);if(el('report-progress'))el('report-progress').textContent=w('{scored}/10 scored · {examples}/10 examples ready',{scored:v.assessed,examples:v.examples_ready||0})+' · '+w(v.report_state==='complete'?'Final report':'Draft report')+(failNote?' · '+failNote:'');el('report').innerHTML=v.html||'';if(!v.html)el('report').textContent=v.report;for(const [id,name] of [['download-md','Markdown'],['download-html','HTML']])el(id).textContent=w(v.report_state==='complete'?'Download {format}':'Download draft {format}',{format:name});goScreen('report-screen');msg(tr('saved')+': '+v.path);await updateHistory();await savedRuns();}else msg(v.error||tr('retry'),true);}
 }
 el('evaluate').onclick=async()=>{
   if(busy||!run)return;busy=true;controls();msg(tr('starting'));const runId=run.run_id;
@@ -233,7 +235,18 @@ async function initialize(){
   localStorage.removeItem('interviewRun');await savedRuns();
 }
 const initialization=initialize().catch(e=>{if(e.name!=='AbortError')msg(e.message,true);});
-function translateUI(){window.applyWorkspaceLanguage?.();voiceStatus();document.documentElement.lang=window.uiLocale?.()||'en';for(let id of ['title','intro','start','play','record','stop','submit','skip','evaluate']){let key=id==='evaluate'?'report':id;el(id).textContent=tr(key)}el('answer').placeholder=tr('answer');for(const option of el('flow').options)option.textContent=tr(option.value);if(run){el('ceremony').textContent=run.greeting?tr('greeting'):tr('closing');if(el('progress'))el('progress').textContent=run.question?w('Question {n} of 10',{n:run.question.ordinal}):w('{n} of 10 confirmed',{n:run.answered||0});if(run.status==='preparation_failed')msg(w('Preparation needs attention. Retry or use native fixed questions.')+' '+failureText(run.preparation_error),true);}}
+function translateUI(){window.applyWorkspaceLanguage?.();voiceStatus();document.documentElement.lang=window.uiLocale?.()||'en';for(let id of ['title','intro','start','play','record','stop','submit','skip','evaluate']){let key=id==='evaluate'?'report':id;el(id).textContent=tr(key)}el('answer').placeholder=tr('answer');for(const option of el('flow').options)option.textContent=tr(option.value);if(run){el('ceremony').textContent=run.greeting?tr('greeting'):tr('closing');if(el('progress'))el('progress').textContent=run.question?w('Question {n} of 10',{n:run.question.ordinal}):w('{n} of 10 confirmed',{n:run.answered||0});const prepFail=failureText(run.preparation_error);if(run.status==='preparation_failed')msg(w('Preparation needs attention. Retry or use native fixed questions.')+(prepFail?' '+prepFail:''),true);}}
+
+function syncHeaderHeight(){
+  const header=document.querySelector?.('.app-header');
+  if(!header?.getBoundingClientRect||!document.documentElement?.style?.setProperty)return;
+  const height=Math.ceil(header.getBoundingClientRect().height);
+  if(height>0)document.documentElement.style.setProperty('--header-actual-height',height+'px');
+}
+if(typeof ResizeObserver!=='undefined'&&document.querySelector){
+  const header=document.querySelector('.app-header');
+  if(header){new ResizeObserver(syncHeaderHeight).observe(header);syncHeaderHeight();}
+}
 
 function goScreen(id){
   if(window.modelTestRunning&&id!=='models-screen'){msg(w('Cancel the interview or stop the current task before changing setup.'),true);return false;}
@@ -241,13 +254,15 @@ function goScreen(id){
   const changed=activeScreenId!==id;
   activeScreenId=id;
   el('review-nav')?.removeAttribute?.('aria-current');
+  if(id==='interview-screen'&&el('answer-review'))el('answer-review').hidden=true;
   if(document.querySelectorAll){for(const screen of document.querySelectorAll('.screen'))screen.hidden=screen.id!==id;
-    for(const button of document.querySelectorAll('[data-screen]')){if(button.dataset.screen===id)button.setAttribute('aria-current','step');else button.removeAttribute('aria-current');}
-    if(el(id)?.scrollIntoView)el(id).scrollIntoView({block:'start'});}
-  document.querySelector?.('.content-pane')?.scrollTo?.({top:0});
+    for(const button of document.querySelectorAll('[data-screen]')){if(button.dataset.screen===id)button.setAttribute('aria-current','step');else button.removeAttribute('aria-current');}}
+  const isMobile=typeof window.matchMedia==='function'&&window.matchMedia('(max-width: 50rem)').matches;
+  const activeNav=document.querySelector?.(`[data-screen="${id}"]`);
+  if(isMobile){window.scrollTo?.({top:0});activeNav?.scrollIntoView?.({block:'nearest',inline:'center'});}
+  else document.querySelector?.('.content-pane')?.scrollTo?.({top:0});
   const heading=el(id)?.querySelector?.('h1');
   const headingText=heading?.textContent?.trim();
-  const activeNav=document.querySelector?.(`[data-screen="${id}"]`);
   const stepText=activeNav?.textContent?.trim();
   if(document&&typeof document==='object'){
     const titlePart=headingText&&id!=='interview-screen'?headingText:stepText;
@@ -270,6 +285,7 @@ async function reviewAnswers(force=false){
   goScreen('interview-screen');el('answer-review').hidden=false;el('review-list').replaceChildren();
   if(document.querySelectorAll){for(const button of document.querySelectorAll('[data-screen]'))button.removeAttribute?.('aria-current');}
   el('review-nav')?.setAttribute?.('aria-current','step');
+  if(typeof window.matchMedia==='function'&&window.matchMedia('(max-width: 50rem)').matches)el('review-nav')?.scrollIntoView?.({block:'nearest',inline:'center'});
   if(document&&typeof document==='object'&&el('review-nav')?.textContent?.trim())document.title=`${el('review-nav').textContent.trim()} — InterviewSimulator`;
   const editable=history.report_state==='idle'&&history.status!=='cancelled';
   if(el('review-title'))el('review-title').textContent=editable?w('Review before scoring'):w('Saved answer history');
@@ -301,7 +317,7 @@ async function runAction(action){
   if(action==='cancel'&&!(await confirmAction(w('Cancel this interview? Saved answers remain available.'))))return;
   busy=true;controls();
   try{show(await api(`/api/runs/${run.run_id}/actions/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:run.revision})}));
-    if(action==='pause'||action==='cancel'){await savedRuns();if(action==='cancel'){resetSession();goScreen('job-screen');}msg(action==='pause'?w('Practice saved and paused. Choose Resume practice to continue.'):w('Practice cancelled. Select a job and start a new run.'));}}catch(e){if(e.name!=='AbortError')msg(e.message,true);}finally{busy=false;controls();}
+    if(action==='pause'||action==='cancel'||action==='resume'){await savedRuns();if(action==='cancel'){resetSession();goScreen('job-screen');}if(action==='pause'||action==='cancel')msg(action==='pause'?w('Practice saved and paused. Choose Resume practice to continue.'):w('Practice cancelled. Select a job and start a new run.'));}}catch(e){if(e.name!=='AbortError')msg(e.message,true);}finally{busy=false;controls();}
 }
 wire('pause-run',()=>runAction('pause'));wire('cancel-run',()=>runAction('cancel'));wire('resume-run',()=>runAction('resume'));wire('resume-job',()=>runAction('resume'));
 wire('restart-run',async()=>{if(busy||!run)return;if(!(await confirmAction(w('Start a new practice run for this job? The existing interview is kept.'))))return;
@@ -311,16 +327,33 @@ wire('practice-again',async()=>{if(busy)return;resetSession();await savedRuns();
 wire('retry-report',()=>el('evaluate').onclick());
 wire('stop-report',async()=>{if(!run)return;try{await api(`/api/runs/${run.run_id}/report/stop`,{method:'POST'});clearTimeout(pollTimer);busy=false;controls();el('stop-report').hidden=true;msg(w('Stopped. Scores stay saved and answers remain locked; you can resume the report.'));}catch(e){if(e.name!=='AbortError')msg(e.message,true);}});
 async function downloadReport(format){if(!run)return;try{const result=await response(`/api/runs/${run.run_id}/report/download?format=${format}`);
-  const url=URL.createObjectURL(await result.blob()),link=document.createElement('a');link.href=url;link.download=`interview-${run.report_state==='complete'?'report':'draft'}.${format}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){if(e.name!=='AbortError')msg(e.message,true);}}
+  const url=URL.createObjectURL(await result.blob()),link=document.createElement('a');link.href=url;link.download=`interview-report${run.report_state==='complete'?'':'-draft'}.${format}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){if(e.name!=='AbortError')msg(e.message,true);}}
 wire('download-md',()=>downloadReport('md'));wire('download-html',()=>downloadReport('html'));wire('print-report',()=>window.print());
 
-function failureText(failure){
+function failureText(failure,rawDetail=''){
   if(!failure)return '';
   if(failure.stage==='localization')return w('A question translation needs correction. Retry preparation or use native fixed questions. Saved work is preserved.')+(Number.isInteger(failure.ordinal)?' '+w('Question {n} of 10',{n:failure.ordinal}):'');
   if(failure.code==='CALL_BUDGET')return w('The task allowance is exhausted. Stop the simulator and use the documented report-allowance terminal command, then resume this draft.');
-  if(failure.recovery==='switch_provider'||['RATE_LIMITED','TEMPORARY_UNAVAILABLE','PROVIDER_UNAVAILABLE','TIMEOUT','AUTHENTICATION_FAILED','PROVIDER_REFUSAL'].includes(failure.code))return w(providerAdvice);
-  const message=w(failure.code),wait=Math.max(0,Math.ceil((failure.retry_at?failure.retry_at-Date.now()/1000:failure.retry_after_seconds)||0));
-  return ' '+(message===failure.code?failure.message:message)+(wait?' '+w('Retry after {n} seconds.',{n:wait}):'');
+  const wait=Math.max(0,Math.ceil((failure.retry_at?failure.retry_at-Date.now()/1000:failure.retry_after_seconds)||0));
+  const detailText=(typeof rawDetail==='string'&&rawDetail.trim())?rawDetail.trim():(typeof failure.message==='string'?failure.message.trim():'');
+  const kept=w('Your saved work is kept.');
+  const formatSpecific=(baseKey)=>{
+    const base=w(baseKey);
+    if(detailText&&detailText!==failure.code){
+      const translated=w(detailText);
+      if(translated!==detailText)return translated.includes(kept)?translated:`${translated} ${kept}`;
+      if((window.uiLocale?.()||'en')==='en')return detailText.includes(kept)?detailText:`${detailText}${/[.!?]$/.test(detailText)?'':'.'} ${kept}`;
+      return `${base} (${detailText})`;
+    }
+    return base;
+  };
+  if(failure.code==='AUTHENTICATION_FAILED')return formatSpecific('Authentication failed. Check your API key and provider permissions, then reconnect. Your saved work is kept.');
+  if(failure.code==='RATE_LIMITED')return w('The provider rate limit was reached. Wait before retrying or switch to another provider. Your saved work is kept.')+(wait?' '+w('Retry after {n} seconds.',{n:wait}):'');
+  if(failure.code==='TIMEOUT')return w('The provider request timed out. Retry explicitly or switch to a local model or another provider. Your saved work is kept.');
+  if(failure.code==='PROVIDER_UNAVAILABLE')return formatSpecific('Could not reach the selected provider. Check your network, VPN/proxy, or provider settings, or switch to a local model. Your saved work is kept.');
+  if(failure.recovery==='switch_provider'||['TEMPORARY_UNAVAILABLE','PROVIDER_REFUSAL'].includes(failure.code))return w(providerAdvice);
+  const message=w(failure.code);
+  return (message===failure.code?(failure.message||failure.code):message)+(wait?' '+w('Retry after {n} seconds.',{n:wait}):'');
 }
 function resetSession(){
   sessionEpoch++;for(const controller of requests)controller.abort();requests.clear();

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
+
+from .selection import tokens as lexical_tokens
 
 CONTRACT_VERSION = 4
 KINDS = ("fact", "company", "prospective", "motivation", "question", "bridge")
@@ -34,7 +35,7 @@ def evidence_packet(snapshot: dict, question: dict, facts: dict[str, str]) -> tu
     """Bound context using question links, compatibility matches, then lexical relevance."""
     requirements = snapshot["inputs"]["requirements"].get("requirements", [])
     selected_requirements = [r for r in requirements if r["requirement_id"] in question["requirement_ids"]]
-    tokens = set(re.findall(r"\w+", question["text"].casefold()))
+    tokens = lexical_tokens(question["text"])
     linked = list(question["fact_ids"])
     for match in snapshot["inputs"].get("match_analysis", {}).get("matches", []):
         if match.get("requirement_id") in question["requirement_ids"] and match.get("status") in {
@@ -42,9 +43,7 @@ def evidence_packet(snapshot: dict, question: dict, facts: dict[str, str]) -> tu
             "partial",
         }:
             linked.extend(match.get("fact_ids", []))
-    ranked = sorted(
-        facts, key=lambda fid: (-len(tokens & set(re.findall(r"\w+", facts[fid].casefold()))), fid)
-    )
+    ranked = sorted(facts, key=lambda fid: (-len(tokens & lexical_tokens(facts[fid])), fid))
     ids = list(dict.fromkeys([*linked, *ranked]))[:4]
     candidate = {fid: facts[fid] for fid in ids if fid in facts}
     company = {"requirement:" + r["requirement_id"]: r["statement"] for r in selected_requirements[:3]}

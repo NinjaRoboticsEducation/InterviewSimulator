@@ -4,7 +4,7 @@
   "required": ["schema_version", "opportunity", "claims"],
   "properties": {
     "schema_version": {"const": 1},
-    "opportunity": {"type": "string"},
+    "opportunity": {"type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"},
     "claims": {
       "type": "array",
       "items": {

@@ -21,7 +21,7 @@ class Config:
     settings: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def load(cls, start: Path | str = ".") -> "Config":
+    def load(cls, start: Path | str = ".") -> Config:
         root = find_root(Path(start))
         config_path = root / "interviewwiki.yaml"
         try:

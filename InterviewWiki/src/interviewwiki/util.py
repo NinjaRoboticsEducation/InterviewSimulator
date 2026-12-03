@@ -5,19 +5,24 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
 
 from .errors import InterviewWikiError
-
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,79}$")
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def slugify(value: str) -> str:
@@ -125,19 +130,35 @@ def reject_symlink_path(path: Path, root: Path) -> None:
 def operation_lock(lock_path: Path) -> Iterator[None]:
     """Use a small, opportunity-scoped exclusive lock for mutating operations."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if fcntl is not None:
+        handle = lock_path.open("a+", encoding="utf-8")
+        try:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise InterviewWikiError(f"Another InterviewWiki operation is active: {lock_path.name}") from exc
+            handle.seek(0)
+            handle.truncate()
+            handle.write(f"pid={os.getpid()} created={utc_now()}\n")
+            handle.flush()
+            yield
+        finally:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            handle.close()
+        return
+
     try:
         descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError as exc:
         raise InterviewWikiError(f"Another InterviewWiki operation is active: {lock_path.name}") from exc
     try:
-        os.write(descriptor, f"pid={os.getpid()} created={utc_now()}\n".encode("utf-8"))
-        os.close(descriptor)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(f"pid={os.getpid()} created={utc_now()}\n")
         yield
     finally:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
         lock_path.unlink(missing_ok=True)
 
 

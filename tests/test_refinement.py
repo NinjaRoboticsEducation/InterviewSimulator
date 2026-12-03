@@ -178,10 +178,10 @@ def test_provider_wire_contracts_and_secret_exclusion(tmp_path, provider, model)
     }
     adapter = CloudTextLlm(service, binding, "Instruction", schema)
     assert SECRET not in adapter.model_dump_json() + repr(adapter) + repr(service.credentials)
-    result = asyncio.run(service.generate(binding, "Instruction", "Synthetic prompt", schema))
+    result, call_meta = asyncio.run(service.generate(binding, "Instruction", "Synthetic prompt", schema))
     assert json.loads(result) == {"ok": True}
-    assert service.last_call["usage"] == {"input_tokens": 10, "output_tokens": 5}
-    assert SECRET not in json.dumps(service.last_call)
+    assert call_meta["usage"] == {"input_tokens": 10, "output_tokens": 5}
+    assert SECRET not in json.dumps(call_meta)
     assert requests[0].url.scheme == "https"
     assert SECRET not in "".join(p.read_text() for p in settings(tmp_path).state_root.glob("*.json"))
 
@@ -592,7 +592,8 @@ def test_provider_rejects_accidental_secret_echo(tmp_path):
     service.credentials.set("openai", SECRET)
     with pytest.raises(ProviderError, match="unsafe output") as caught:
         asyncio.run(service.generate(Binding(provider="openai", model="gpt-6.1-sol"), "test", "test", {}))
-    assert SECRET not in str(caught.value) and not service.last_call
+    assert SECRET not in str(caught.value)
+    assert not hasattr(service, "last_call")
 
 
 def test_stopping_idle_or_finished_report_preserves_editability(monkeypatch, tmp_path):
@@ -680,16 +681,18 @@ def test_local_server_uses_configured_loopback_port_and_key(monkeypatch, tmp_pat
     )
     monkeypatch.setattr(cli.Settings, "load", lambda: config)
     monkeypatch.setattr(cli.shutil, "which", lambda binary: "/synthetic/llama-server")
-    captured = []
+    captured: list[tuple[list[str], dict[str, str] | None]] = []
     monkeypatch.setattr(
-        "interview_simulator.processes.serve_native", lambda command: captured.append(command)
+        "interview_simulator.processes.serve_native",
+        lambda command, env=None: captured.append((command, env)),
     )
     monkeypatch.setattr(sys, "argv", ["interview-simulator", "local-server"])
     cli.main()
-    command = captured[0]
+    command, child_env = captured[0]
     assert command[command.index("--port") + 1] == "8099"
     assert command[command.index("--host") + 1] == "::1"
-    assert command[command.index("--api-key") + 1] == config.model_api_key
+    assert "--api-key" not in command
+    assert child_env is not None and child_env["LLAMA_API_KEY"] == config.model_api_key
     monkeypatch.setattr(sys, "argv", ["interview-simulator", "local-server", "--port", "0"])
     with pytest.raises(SystemExit) as error:
         cli.main()
@@ -744,3 +747,256 @@ def test_installer_replaces_copied_environment_without_touching_private_files(tm
     (project / ".venv").mkdir()
     module.stamp_environment(project)
     assert module.prepare_environment(project, tmp_path / "retained") is None
+
+
+def test_concurrent_generate_returns_isolated_metadata_def01(tmp_path):
+    async def handler(request):
+        body = json.loads(request.content.decode())
+        prompt = body["input"]
+        tokens = 11 if prompt == "first" else 99
+        if prompt == "first":
+            await asyncio.sleep(0.03)
+        return httpx.Response(
+            200,
+            headers={"x-request-id": f"req-{prompt}"},
+            json={
+                "model": f"gpt-6.1-sol-{prompt}",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": json.dumps({"which": prompt})}],
+                    }
+                ],
+                "usage": {"input_tokens": tokens, "output_tokens": 2},
+            },
+        )
+
+    async def exercise():
+        service = ProviderService(settings(tmp_path), httpx.MockTransport(handler))
+        service.credentials.set("openai", SECRET)
+        binding = Binding(provider="openai", model="gpt-6.1-sol")
+        schema = {
+            "type": "object",
+            "properties": {"which": {"type": "string"}},
+            "required": ["which"],
+            "additionalProperties": False,
+        }
+        (t1, m1), (t2, m2) = await asyncio.gather(
+            service.generate(binding, "inst", "first", schema),
+            service.generate(binding, "inst", "second", schema),
+        )
+        assert json.loads(t1) == {"which": "first"}
+        assert json.loads(t2) == {"which": "second"}
+        assert m1["usage"]["input_tokens"] == 11 and m1["request_id"] == "req-first"
+        assert m2["usage"]["input_tokens"] == 99 and m2["request_id"] == "req-second"
+
+    asyncio.run(exercise())
+
+
+def test_post_502_503_504_never_retries_while_get_retries_once_def11(tmp_path):
+    post_calls = 0
+    get_calls = 0
+
+    def handler(request):
+        nonlocal post_calls, get_calls
+        if request.method == "POST":
+            post_calls += 1
+            return httpx.Response(504, text="gateway timeout")
+        get_calls += 1
+        if get_calls == 1:
+            return httpx.Response(503, headers={"retry-after": "0"})
+        return httpx.Response(200, json={"data": [{"id": "gpt-6.1-sol"}]})
+
+    service = ProviderService(settings(tmp_path), httpx.MockTransport(handler))
+    service.credentials.set("openai", SECRET)
+    with pytest.raises(ProviderError) as caught:
+        asyncio.run(service.generate(Binding(provider="openai", model="gpt-6.1-sol"), "i", "p", {}))
+    assert caught.value.code == "TEMPORARY_UNAVAILABLE"
+    assert caught.value.dispatch == "unknown"
+    assert post_calls == 1
+    models = asyncio.run(service.discover("openai", refresh=True))
+    assert get_calls == 2
+    assert any(m["id"] == "gpt-6.1-sol" for m in models)
+
+
+def test_google_400_and_connect_errors_classified_cleanly_def34(tmp_path):
+    def invalid_key_handler(request):
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "code": 400,
+                    "message": f"API key not valid: {SECRET}",
+                    "status": "INVALID_ARGUMENT",
+                    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}],
+                }
+            },
+        )
+
+    service = ProviderService(settings(tmp_path), httpx.MockTransport(invalid_key_handler))
+    with pytest.raises(ProviderError) as caught:
+        asyncio.run(service.connect("google", SECRET))
+    assert caught.value.code == "AUTHENTICATION_FAILED"
+    assert "API_KEY_INVALID" in str(caught.value)
+    assert SECRET not in str(caught.value)
+
+    def disabled_handler(request):
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "status": "PERMISSION_DENIED",
+                    "details": [{"reason": "SERVICE_DISABLED"}],
+                }
+            },
+        )
+
+    service2 = ProviderService(settings(tmp_path), httpx.MockTransport(disabled_handler))
+    with pytest.raises(ProviderError) as caught2:
+        asyncio.run(service2.connect("google", SECRET))
+    assert caught2.value.code == "AUTHENTICATION_FAILED"
+    assert "disabled" in str(caught2.value).lower()
+
+    def connect_err_handler(request):
+        raise httpx.ConnectError("TLS handshake failed", request=request)
+
+    service3 = ProviderService(settings(tmp_path), httpx.MockTransport(connect_err_handler))
+    with pytest.raises(ProviderError) as caught3:
+        asyncio.run(service3.connect("google", SECRET))
+    assert caught3.value.code == "PROVIDER_UNAVAILABLE"
+    assert "Google API over HTTPS" in str(caught3.value)
+
+
+def test_discover_local_live_and_offline_and_validate_def35(tmp_path, monkeypatch):
+    def live_handler(request):
+        if str(request.url) == "http://127.0.0.1:8080/props":
+            return httpx.Response(
+                200,
+                json={
+                    "model_path": "/models/Qwen3.5-9B-Q6_K.gguf",
+                    "default_generation_settings": {"n_ctx": 32768},
+                },
+            )
+        if str(request.url) == "http://127.0.0.1:8080/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "Qwen3.5-9B-Q6_K.gguf"}]})
+        raise httpx.ConnectError("offline", request=request)
+
+    cfg = settings(tmp_path)
+    service = ProviderService(cfg, httpx.MockTransport(live_handler))
+    models = asyncio.run(service.discover("local", refresh=True))
+    assert len(models) == 1
+    assert models[0]["id"] == "Qwen3.5-9B-Q6_K.gguf"
+    assert models[0]["running"] is True
+    assert models[0]["endpoint"] == "http://127.0.0.1:8080/v1"
+    assert models[0]["n_ctx"] == 32768
+    assert "running on :8080" in models[0]["name"]
+    # Live-detected model ID is accepted by validate()
+    live_plan = ModelPlan(
+        evaluation=Binding(provider="local", model="Qwen3.5-9B-Q6_K.gguf"),
+        coaching=Binding(provider="local", model="Qwen3.5-9B-Q6_K.gguf"),
+        questions=Binding(provider="local", model="Qwen3.5-9B-Q6_K.gguf"),
+        summary=Binding(provider="local", model="Qwen3.5-9B-Q6_K.gguf"),
+    )
+    asyncio.run(service.validate(live_plan))
+
+    # Offline fallback scans models/**/*.gguf and includes configured alias
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(exist_ok=True)
+    (models_dir / "LocalTest.gguf").write_bytes(b"gguf")
+
+    def offline_handler(request):
+        raise httpx.ConnectError("offline", request=request)
+
+    offline_service = ProviderService(cfg, httpx.MockTransport(offline_handler))
+    offline = asyncio.run(offline_service.discover("local", refresh=True))
+    assert all(m["running"] is False for m in offline)
+    assert any(m["id"] == "LocalTest.gguf" for m in offline)
+    assert any(m["id"] == cfg.model_name for m in offline)
+
+    # INTERVIEW_SIMULATOR_STATE_DIR override in Settings.load
+    wiki_dir = tmp_path / "InterviewWiki"
+    wiki_dir.mkdir(exist_ok=True)
+    (wiki_dir / "interviewwiki.yaml").write_text("schema_version: 2\n")
+    custom_state = tmp_path / "custom-state"
+    monkeypatch.setenv("INTERVIEW_SIMULATOR_STATE_DIR", str(custom_state))
+    loaded = Settings.load(tmp_path)
+    assert loaded.state_root == custom_state.resolve()
+
+
+def test_credentials_installation_id_survives_hostname_change_risk08(tmp_path, monkeypatch):
+    import platform
+
+    state_dir = tmp_path / "state"
+    first = Credentials(state_dir)
+    assert (state_dir / "installation.json").is_file()
+    inst_id = first.metadata["installation"]
+    monkeypatch.setattr(platform, "node", lambda: "renamed-macbook.local")
+    second = Credentials(state_dir)
+    assert second.metadata["installation"] == inst_id
+
+
+def test_pricing_config_and_unverified_status_risk05():
+    from datetime import date
+
+    from interview_simulator.providers.base import PRICING_VERIFIED_UNTIL, estimated_cost, pricing_status
+
+    assert PRICING_VERIFIED_UNTIL >= date(2027, 12, 31)
+    assert pricing_status("google", "gemini-3.8-flash", today=date(2027, 6, 1)) == "verified"
+    assert estimated_cost("google", "gemini-3.8-flash", {"input_tokens": 1000, "output_tokens": 1000}, today=date(2027, 6, 1)) is not None
+    assert pricing_status("google", "gemini-3.8-flash", today=date(2028, 1, 1)) == "pricing unverified"
+    assert estimated_cost("google", "gemini-3.8-flash", {"input_tokens": 1000, "output_tokens": 1000}, today=date(2028, 1, 1)) is None
+
+
+def test_coach_preserves_primary_and_audit_provenance_def09(tmp_path, monkeypatch):
+    from interview_simulator.adk_runtime import LocalAdk
+
+    adapter = LocalAdk(settings(tmp_path))
+
+    async def fake_identity(_task):
+        return {"provider": "openai", "requested_model": "gpt-6.1-sol"}
+
+    call_num = 0
+
+    async def fake_agent(name, instruction, payload, schema=None, invocation_id=None):
+        nonlocal call_num
+        call_num += 1
+        if call_num == 1:
+            adapter.call_metadata = {
+                "provider": "openai",
+                "request_id": "req-coach-primary",
+                "usage": {"input_tokens": 500, "output_tokens": 200},
+                "estimated_usd": 0.003,
+            }
+            return json.dumps(
+                {
+                    "example_clauses": [
+                        {"text": "I built a test service.", "kind": "fact", "fact_ids": ["f1"]}
+                    ],
+                    "fact_ids": ["f1"],
+                    "why_it_works": "Grounded in confirmed experience.",
+                    "outline": "State your direct contribution clearly.",
+                    "next_action": "Add context on how you validated it.",
+                }
+            )
+        adapter.call_metadata = {
+            "provider": "openai",
+            "request_id": "req-coach-audit",
+            "usage": {"input_tokens": 120, "output_tokens": 20},
+            "estimated_usd": 0.0004,
+        }
+        return json.dumps({"supported": True, "reason": "OK", "clause_indices": []})
+
+    monkeypatch.setattr(adapter, "_identity", fake_identity)
+    monkeypatch.setattr(adapter, "_run_agent", fake_agent)
+    res = asyncio.run(
+        adapter.coach(
+            {"ordinal": 1, "locale": "en", "text": "Tell me about a project.", "category": "portfolio"},
+            "I built a test service.",
+            {"f1": "I built a test service."},
+            {"scores": {"relevance": 3}, "strength": "Clear", "improvement": "More detail", "reason": "Good"},
+        )
+    )
+    assert res["provenance"]["request_id"] == "req-coach-primary"
+    assert res["provenance"]["usage"] == {"input_tokens": 500, "output_tokens": 200}
+    assert res["audit_provenance"]["request_id"] == "req-coach-audit"
+    assert res["audit_provenance"]["usage"] == {"input_tokens": 120, "output_tokens": 20}

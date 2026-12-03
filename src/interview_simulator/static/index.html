@@ -74,13 +74,16 @@
         </div>
 
         <div id="local-help" class="setup-box">
-          <p class="setup-heading">Start your Qwen llama.cpp server for local evaluation. Use 9B Q4_K_M for quality, or 4B Q4_K_M for a shorter report wait.</p>
-          <p>Save these settings in the .env file in this installation:</p>
-          <pre class="code-env" role="region" aria-label=".env" tabindex="0"><code>INTERVIEW_SIMULATOR_GGUF=models/primary/Qwen3.5-9B-Q4_K_M.gguf
+          <p id="local-runtime-status" class="setup-heading">Start a local llama.cpp server for local evaluation.</p>
+          <p id="local-runtime-detail" class="muted"></p>
+          <div id="local-offline-guide" class="setup-guide-stack">
+            <p>Save your local model settings in the .env file in this installation (for example, any Qwen3.5 9B or 4B GGUF):</p>
+            <pre class="code-env" role="region" aria-label=".env" tabindex="0"><code>INTERVIEW_SIMULATOR_GGUF=models/primary/&lt;your-model&gt;.gguf
 INTERVIEW_SIMULATOR_WHISPER_MODEL=models/whisper/ggml-small.bin
 INTERVIEW_SIMULATOR_TTS_BACKEND=auto</code></pre>
-          <p>Then open a terminal in this project folder and run:</p>
-          <pre class="code-terminal" role="region" aria-label="uv run interview-simulator local-server" tabindex="0"><code>uv run interview-simulator local-server</code></pre>
+            <p>Then open a terminal in this project folder and run:</p>
+            <pre class="code-terminal" role="region" aria-label="uv run interview-simulator local-server" tabindex="0"><code>uv run interview-simulator local-server</code></pre>
+          </div>
           <p class="muted">The server can start without a local model. Choose a cloud provider to use cloud text instead.</p>
         </div>
 

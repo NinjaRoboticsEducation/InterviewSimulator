@@ -82,6 +82,12 @@ def calendar_dates(text: str) -> Counter:
 def _numeric_text(text: str) -> str:
     """Compare explicit quantities across common English and CJK written forms."""
     text = _named_dates(unicodedata.normalize("NFKC", text)).lower()
+    # Normalize ASCII thousands separators (e.g., 12,000 -> 12000, 1,000,000 -> 1000000).
+    while True:
+        updated = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
+        if updated == text:
+            break
+        text = updated
     words = dict(
         zip(
             [
@@ -116,19 +122,47 @@ def _numeric_text(text: str) -> str:
     digits.update({"〇": 0, "兩": 2, "两": 2})
     units = {"十": 10, "百": 100, "千": 1000}
 
-    def cjk_number(match: re.Match[str]) -> str:
+    def _parse_cjk_small(segment: str) -> int:
         total, current = 0, 0
-        for char in match[0]:
+        for char in segment:
             if char in units:
                 total += (current or 1) * units[char]
                 current = 0
             else:
                 current = current * 10 + digits[char]
-        return str(total + current)
+        return total + current
 
+    def cjk_number(match: re.Match[str]) -> str:
+        raw = match[0]
+        if "億" in raw or "亿" in raw:
+            parts = re.split(r"[億亿]", raw, maxsplit=1)
+            high = _parse_cjk_small(parts[0]) if parts[0] else 1
+            rest = parts[1]
+            if "万" in rest or "萬" in rest:
+                sub = re.split(r"[万萬]", rest, maxsplit=1)
+                mid = _parse_cjk_small(sub[0]) if sub[0] else 0
+                low = _parse_cjk_small(sub[1]) if sub[1] else 0
+                return str(high * 100_000_000 + mid * 10_000 + low)
+            low = _parse_cjk_small(rest) if rest else 0
+            return str(high * 100_000_000 + low)
+        if "万" in raw or "萬" in raw:
+            parts = re.split(r"[万萬]", raw, maxsplit=1)
+            high = _parse_cjk_small(parts[0]) if parts[0] else 1
+            low = _parse_cjk_small(parts[1]) if parts[1] else 0
+            return str(high * 10_000 + low)
+        return str(_parse_cjk_small(raw))
+
+    def arabic_cjk_multiplier(match: re.Match[str]) -> str:
+        base = float(match.group(1))
+        factor = 100_000_000 if match.group(2) in {"億", "亿"} else 10_000
+        scaled = base * factor
+        return str(int(scaled)) if scaled.is_integer() else f"{scaled:g}"
+
+    # Handle Arabic digits followed by CJK large multipliers (e.g., 1万 -> 10000, 1.5萬 -> 15000).
+    text = re.sub(r"(?<!\d)(\d+(?:\.\d+)?)\s*([万萬億亿])", arabic_cjk_multiplier, text)
     # A number must be used as a quantity, not part of a word such as 一般 (general).
     text = re.sub(
-        r"[零〇一二三四五六七八九兩两十百千]+(?=[つ個件人年月日回項本社冊%％]|\s|$)",
+        r"[零〇一二三四五六七八九兩两十百千万萬億亿]+(?=[つ個件人年月日回項本社冊円元ドル%％]|\s|$)",
         cjk_number,
         text,
     )
@@ -137,7 +171,7 @@ def _numeric_text(text: str) -> str:
 
 def numeric_values(text: str) -> set[str]:
     """Compare written quantities, including equivalent named/numeric calendar months."""
-    values = re.findall(r"\d+(?:[.,]\d+)*%?", _numeric_text(text))
+    values = re.findall(r"\d+(?:\.\d+)?%?", _numeric_text(text))
     return {str(int(value)) if value.isdigit() else value for value in values}
 
 
@@ -165,7 +199,7 @@ def validate_text(value: object, locale: str, original: str = "", protected: tup
         raise LocalizationValidationError("WRONG_LANGUAGE", "Output must be Traditional Chinese")
     if locale != "en":
         remainder = text
-        for name in protected:
+        for name in (*protected, *GLOSSARY):
             if name:
                 remainder = remainder.replace(name, "")
         if re.search(r"[A-Za-z]+(?:\s+[A-Za-z]+){3,}", remainder):
@@ -193,7 +227,11 @@ class Localizer:
                 continue
             protected = (snapshot["company"], *GLOSSARY)
             text = q.text
-            native = q.locale == "en" or not re.search(r"[A-Za-z]{3,}", text.replace(snapshot["company"], ""))
+            stripped = text
+            for term in protected:
+                if term:
+                    stripped = stripped.replace(term, "")
+            native = q.locale == "en" or not re.search(r"[A-Za-z]{3,}", stripped)
             if not native:
                 if identity is None:
                     identity = await self.model._identity("localization")

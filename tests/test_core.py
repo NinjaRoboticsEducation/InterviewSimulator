@@ -249,3 +249,70 @@ def test_role_question_binds_requirement_it_actually_asks(snapshot):
     question = make_fixed_questions(snapshot, "en")[6]
     assert "Python delivery" in question.text
     assert question.requirement_ids == ("req-abc",)
+
+
+def test_cjk_coaching_evidence_ranking_and_clause_joining_def10_def31(snapshot):
+    from interview_simulator.coaching import evidence_packet
+
+    facts = {
+        "a-unrelated": "社内イベントの企画を担当しました。",
+        "b-unrelated": "事務手続きの整理を行いました。",
+        "c-unrelated": "採用説明会の受付を担当しました。",
+        "d-unrelated": "研修資料の配布を行いました。",
+        "z-cloud-match": "分散システムの障害復旧とクラウド監視基盤を構築しました。",
+    }
+    question = {
+        "text": "分散システムの障害復旧やクラウド監視基盤の経験について教えてください。",
+        "fact_ids": [],
+        "requirement_ids": [],
+        "source_ids": [],
+        "locale": "ja",
+        "category": "portfolio",
+    }
+    selected, _ = evidence_packet(snapshot, question, facts)
+    assert "z-cloud-match" in selected
+
+    raw = {
+        "example_clauses": [
+            {"text": "テスト用サービスを開発しました。", "kind": "fact", "fact_ids": ["f1"]},
+            {"text": "今後も品質改善に貢献したいです。", "kind": "motivation", "fact_ids": []},
+        ],
+        "fact_ids": ["f1"],
+        "why_it_works": "事実に基づいた回答です。",
+        "outline": "貢献内容と意欲を簡潔に伝えます。",
+        "next_action": "具体的な検証手順を整理してください。",
+    }
+    coached = validate_coaching(raw, {"f1": "テスト用サービスを開発しました。"}, question)
+    assert coached["example"] == "テスト用サービスを開発しました。今後も品質改善に貢献したいです。"
+
+
+def test_questions_strip_double_terminal_punctuation_def29(snapshot):
+    snapshot["inputs"]["requirements"]["requirements"][0]["statement"] = "Deliver reliable Python services."
+    snapshot["inputs"]["research"] = {
+        "sources": [
+            {
+                "source_id": "src-1",
+                "source_tier": "official",
+                "claim_type": "direct",
+                "excerpt": "We invest in safety budgets.",
+            }
+        ]
+    }
+    questions = make_fixed_questions(snapshot, "en")
+    assert all(".?" not in q.text and ".”?" not in q.text for q in questions)
+
+
+def test_localization_thousands_commas_cjk_man_and_answer_spans_def18_risk18():
+    from interview_simulator.context_budget import answer_spans
+    from interview_simulator.localization import numeric_values, validate_text
+
+    assert numeric_values("Managed 12,000 users") == numeric_values("12000名のユーザーを担当")
+    assert numeric_values("10,000 users") == numeric_values("1万人のユーザー")
+    assert numeric_values("15,000 items") == numeric_values("1.5萬件")
+    # Glossary acronyms do not trigger untranslated English errors
+    assert "GTM" in validate_text("GTMとROIとAPACの戦略について教えてください。", "ja")
+
+    long_answer = "\n".join(f"Sentence number {i} explaining work." for i in range(1, 51))
+    spans = answer_spans(long_answer)
+    assert len(spans) == 36
+    assert any("Sentence number 50" in value for value in spans.values())

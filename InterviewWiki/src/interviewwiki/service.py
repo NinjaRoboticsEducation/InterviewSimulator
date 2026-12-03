@@ -3,7 +3,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .candidate import build_candidate_index, candidate_status, migrate_candidate_index, personal_status, search_candidate
+from .candidate import (
+    build_candidate_index,
+    candidate_status,
+    migrate_candidate_index,
+    personal_status,
+    search_candidate,
+)
 from .config import Config
 from .errors import ValidationFailure
 from .migration import upgrade_legacy_output
@@ -40,8 +46,21 @@ class InterviewWikiService:
     def candidate_migrate(self) -> dict[str, Any]:
         return migrate_candidate_index(self.config)
 
-    def candidate_search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
-        return search_candidate(self.config, query, limit)
+    def candidate_search(
+        self,
+        query: str,
+        limit: int = 20,
+        *,
+        include_sensitive: bool = False,
+        include_unconfirmed: bool = False,
+    ) -> list[dict[str, Any]]:
+        return search_candidate(
+            self.config,
+            query,
+            limit,
+            include_sensitive=include_sensitive,
+            include_unconfirmed=include_unconfirmed,
+        )
 
     def opportunity_register(self, value: str) -> dict[str, Any]:
         return register_opportunity(self.config, value)

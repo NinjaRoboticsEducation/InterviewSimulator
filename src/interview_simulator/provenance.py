@@ -25,16 +25,30 @@ def _digest(path: Path, signature: tuple[int, int, int, int]) -> str:
     return value
 
 
-async def model_identity(settings: Settings) -> dict[str, Any]:
+async def model_identity(
+    settings: Settings,
+    *,
+    props: dict[str, Any] | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
     path = settings.model_path
     if path is None or not path.is_file():
         raise ValueError("Set INTERVIEW_SIMULATOR_GGUF to the GGUF file loaded by llama.cpp")
     reject_links(path)
-    url = settings.model_url.removesuffix("/v1") + "/props"
-    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=10) as client:
-        response = await client.get(url, headers={"Authorization": f"Bearer {settings.model_api_key}"})
-        response.raise_for_status()
-        props = response.json()
+    if props is None:
+        url = settings.model_url.removesuffix("/v1") + "/props"
+        headers = {"Authorization": f"Bearer {settings.model_api_key}"}
+        if client is not None:
+            response = await client.get(url, headers=headers, timeout=10)
+            response.raise_for_status()
+            props = response.json()
+        else:
+            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=10) as owned:
+                response = await owned.get(url, headers=headers)
+                response.raise_for_status()
+                props = response.json()
+    if not isinstance(props, dict):
+        raise TypeError("llama.cpp did not disclose a valid /props object")
     advertised = props.get("model_path")
     if not isinstance(advertised, str) or not Path(advertised).is_file():
         raise ValueError("llama.cpp did not disclose a local model_path in /props")

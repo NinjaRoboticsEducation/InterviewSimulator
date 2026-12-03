@@ -6,6 +6,22 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+def validate_local_model_url(url: str) -> str:
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in {"127.0.0.1", "::1"}
+        or parsed.port is None
+        or parsed.path != "/v1"
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("Use a numeric HTTP loopback llama.cpp /v1 endpoint")
+    return url
+
+
 @dataclass(frozen=True)
 class Settings:
     root: Path
@@ -17,18 +33,7 @@ class Settings:
     model_api_key: str = "local-only"
 
     def __post_init__(self) -> None:
-        parsed = urlsplit(self.model_url)
-        if (
-            parsed.scheme != "http"
-            or parsed.hostname not in {"127.0.0.1", "::1"}
-            or parsed.port is None
-            or parsed.path != "/v1"
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError("Use a numeric HTTP loopback llama.cpp /v1 endpoint")
+        validate_local_model_url(self.model_url)
 
     @classmethod
     def load(cls, root: Path | None = None) -> Settings:
@@ -53,24 +58,18 @@ class Settings:
         wiki = project / "InterviewWiki"
         if not (wiki / "interviewwiki.yaml").is_file():
             raise FileNotFoundError(f"InterviewWiki configuration is missing: {wiki}")
-        url = os.environ.get("INTERVIEW_SIMULATOR_MODEL_URL", cls.model_url)
-        parsed = urlsplit(url)
-        if (
-            parsed.scheme != "http"
-            or parsed.hostname not in {"127.0.0.1", "::1"}
-            or parsed.port is None
-            or parsed.path != "/v1"
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError("The model endpoint must be an HTTP loopback llama.cpp /v1 URL")
+        url = validate_local_model_url(os.environ.get("INTERVIEW_SIMULATOR_MODEL_URL", cls.model_url))
+        state_value = os.environ.get("INTERVIEW_SIMULATOR_STATE_DIR", "").strip()
+        state_root = (
+            (project / Path(state_value).expanduser()).resolve()
+            if state_value
+            else project / ".simulator"
+        )
         model_value = os.environ.get("INTERVIEW_SIMULATOR_GGUF")
         return cls(
             project,
             wiki,
-            project / ".simulator",
+            state_root,
             url,
             os.environ.get("INTERVIEW_SIMULATOR_MODEL_NAME", "interview-local"),
             (project / Path(model_value).expanduser()).resolve() if model_value else None,

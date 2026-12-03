@@ -12,7 +12,6 @@ from interviewwiki.config import Config
 from interviewwiki.service import InterviewWikiService
 from interviewwiki.util import sha256_file
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -26,6 +25,9 @@ def project(tmp_path: Path) -> Path:
     root = tmp_path / "portable-interviewwiki"
     root.mkdir()
     shutil.copy2(PROJECT_ROOT / "interviewwiki.yaml", root / "interviewwiki.yaml")
+    settings = yaml.safe_load((root / "interviewwiki.yaml").read_text(encoding="utf-8"))
+    settings["personal_wiki"] = {"allow_unconfigured_fixture": True}
+    (root / "interviewwiki.yaml").write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
     shutil.copytree(PROJECT_ROOT / "schemas", root / "schemas")
     shutil.copytree(PROJECT_ROOT / "templates", root / "templates")
     (root / "PersonalWiki/wiki").mkdir(parents=True)
@@ -150,7 +152,6 @@ def populate_valid_artifacts(config: Config, reference: str) -> None:
         {"schema_version": 1, "opportunity": reference, "questions": questions},
     )
     def method_locale(ja: bool) -> dict[str, Any]:
-        prefix = "ja" if ja else "en"
         labels = {
             "self_introduction": "自己紹介" if ja else "Self Introduction",
             "professional_experience": "職務経歴" if ja else "Professional Experience",

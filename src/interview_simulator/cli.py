@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import wave
 from pathlib import Path
@@ -35,6 +36,7 @@ def main() -> None:
             "verify-run",
             "report-allowance",
             "report-revision",
+            "revise-report",
         ],
     )
     parser.add_argument(
@@ -45,6 +47,11 @@ def main() -> None:
         "--confirm",
         action="store_true",
         help="Confirm the selected history removal or report recovery operation",
+    )
+    parser.add_argument(
+        "--verify-hash",
+        action="store_true",
+        help="doctor: compute and cache the SHA-256 digest of the configured local GGUF model",
     )
     parser.add_argument("--locale", choices=["en", "ja", "zh-Hant"], default="en")
     parser.add_argument(
@@ -69,13 +76,16 @@ def main() -> None:
             parser.error("Install llama-server and configure INTERVIEW_SIMULATOR_GGUF in this copy's .env")
         endpoint = urlsplit(settings.model_url)
         port = args.port if args.port is not None else endpoint.port
-        assert port is not None
+        if port is None:
+            raise ValueError("Model endpoint URL must specify an explicit port")
         if not 1 <= port <= 65535:
             parser.error("Port must be 1–65535")
         if not 4096 <= args.context_tokens <= 16384:
             parser.error("Context size must be 4096–16384 tokens")
         from .processes import serve_native
 
+        threads = max(1, min(6, os.cpu_count() or 1))
+        child_env = {**os.environ, "LLAMA_API_KEY": settings.model_api_key}
         serve_native(
             [
                 binary,
@@ -90,19 +100,20 @@ def main() -> None:
                 "-ngl",
                 str(args.gpu_layers),
                 "-t",
-                "6",
+                str(threads),
                 "--alias",
                 settings.model_name,
-                "--api-key",
-                settings.model_api_key,
             ],
+            env=child_env,
         )
     elif args.command in {"voice-test", "transcribe"}:
         from .speech import Speech
 
         if not args.target:
             parser.error("Provide an output WAV path for voice-test or input audio path for transcribe")
-        path = Path(args.target).expanduser().resolve()
+        raw_path = Path(args.target).expanduser()
+        reject_links(raw_path)
+        path = raw_path.resolve()
         reject_links(path)
         if args.command == "transcribe":
             if path.stat().st_size > 20_000_000:
@@ -122,11 +133,11 @@ def main() -> None:
             with wave.open(str(path), "rb") as audio:
                 print(f"Local voice sample: {path}; {audio.getnframes() / audio.getframerate():.1f} seconds")
     elif args.command == "doctor":
-        print(json.dumps(diagnostics(settings), indent=2))
+        print(json.dumps(diagnostics(settings, verify_hash=args.verify_hash), indent=2))
     elif args.command == "jobs":
         for job in WikiAdapter(settings.wiki_root).list_opportunities():
             print(f"{job.reference}: {'ready' if job.ready else '; '.join(job.reasons)}")
-    elif args.command in {"report-allowance", "report-revision"}:
+    elif args.command in {"report-allowance", "report-revision", "revise-report"}:
         if not args.target or not args.confirm:
             parser.error("Specify a run ID and --confirm; stop simulator servers first")
         print(
@@ -134,7 +145,7 @@ def main() -> None:
                 recover_report(
                     settings,
                     args.target,
-                    revise=args.command == "report-revision",
+                    revise=args.command in {"report-revision", "revise-report"},
                     cloud_consent=args.allow_cloud_text,
                 )
             )

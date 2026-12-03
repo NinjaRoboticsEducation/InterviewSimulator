@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .coaching import CoachingValidationError
@@ -15,8 +16,27 @@ WEIGHTS = {
 }
 
 
+def _join_clauses(texts: list[str], locale: str) -> str:
+    if locale not in {"ja", "zh-Hant"}:
+        return " ".join(texts)
+    result = ""
+    for piece in texts:
+        if not piece:
+            continue
+        if result and re.match(r"[A-Za-z0-9]", result[-1]) and re.match(r"[A-Za-z0-9]", piece[0]):
+            result += " " + piece
+        else:
+            result += piece
+    return result
+
+
 def validate_evaluation(
-    raw: dict[str, Any], answer: str, fact_ids: set[str], category: str, locale: str = "en"
+    raw: dict[str, Any],
+    answer: str,
+    fact_ids: set[str],
+    category: str,
+    locale: str = "en",
+    protected: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     if category not in WEIGHTS:
         raise ValueError("Unknown question category")
@@ -32,7 +52,7 @@ def validate_evaluation(
     for field in ("strength", "improvement", "reason"):
         if not isinstance(raw.get(field), str) or not raw[field].strip() or len(raw[field]) > 3000:
             raise ValueError(f"Missing {field}")
-    _normalize_feedback(raw, ("strength", "improvement", "reason"), locale)
+    _normalize_feedback(raw, ("strength", "improvement", "reason"), locale, protected=protected)
     cited = raw.get("fact_ids", [])
     if (
         not isinstance(cited, list)
@@ -48,11 +68,17 @@ def validate_evaluation(
     return result
 
 
-def _normalize_feedback(raw: dict[str, Any], fields: tuple[str, ...], locale: str) -> None:
-    from .localization import validate_text
+def _normalize_feedback(
+    raw: dict[str, Any],
+    fields: tuple[str, ...],
+    locale: str,
+    protected: tuple[str, ...] = (),
+) -> None:
+    from .localization import GLOSSARY, validate_text
 
+    terms = tuple(dict.fromkeys([*(t for t in protected if t), *GLOSSARY]))
     for field in fields:
-        raw[field] = validate_text(raw[field], locale)
+        raw[field] = validate_text(raw[field], locale, protected=terms)
 
 
 def skipped_evaluation(locale: str) -> dict[str, Any]:
@@ -92,7 +118,10 @@ def parse_json_object(text: str) -> dict[str, Any]:
 
 
 def validate_coaching(
-    raw: dict[str, Any], known_facts: dict[str, str], question: dict[str, Any]
+    raw: dict[str, Any],
+    known_facts: dict[str, str],
+    question: dict[str, Any],
+    protected: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     sources = question.get("company_evidence", {})
     all_evidence = {**known_facts, **sources}
@@ -106,7 +135,11 @@ def validate_coaching(
     for key in ("why_it_works", "outline", "next_action"):
         if not isinstance(raw.get(key), str) or not raw[key].strip() or len(raw[key]) > 3000:
             raise ValueError(f"Coaching is missing {key}")
-    _normalize_feedback(raw, ("why_it_works", "outline", "next_action"), question["locale"])
+    company_name = question.get("company")
+    protected_terms = (*protected, *(t for t in (company_name,) if isinstance(t, str) and t))
+    _normalize_feedback(
+        raw, ("why_it_works", "outline", "next_action"), question["locale"], protected=protected_terms
+    )
     for field in ("why_it_works", "outline", "next_action"):
         if sum(name in raw[field] for name in ("why_it_works", "next_action", "example_parts")) >= 2:
             raise ValueError("Coaching repeated schema instructions instead of practical advice")
@@ -144,7 +177,7 @@ def validate_coaching(
                 isinstance(i, str) and i in ids for i in references
             ):
                 raise ValueError("Example clause cites unknown evidence")
-            text = validate_text(clause["text"], question["locale"])
+            text = validate_text(clause["text"], question["locale"], protected=protected_terms)
             if clause["kind"] == "fact":
                 if not references or not set(references) <= known_facts.keys():
                     raise CoachingValidationError("CANDIDATE_CITATION_REQUIRED", index)
@@ -165,7 +198,7 @@ def validate_coaching(
             else:
                 raise ValueError("Unknown example clause kind")
             texts.append(text)
-        example = " ".join(texts)
+        example = _join_clauses(texts, question["locale"])
     return {
         "fact_ids": [fid for fid in ids if fid in known_facts],
         "source_ids": [fid for fid in ids if fid in sources],
