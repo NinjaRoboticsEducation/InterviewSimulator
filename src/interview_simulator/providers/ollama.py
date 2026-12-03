@@ -288,26 +288,46 @@ class Ollama:
         return info
 
     async def generate(
-        self, binding: Binding, instruction: str, prompt: str, schema: dict
+        self,
+        binding: Binding,
+        instruction: str,
+        prompt: str,
+        schema: dict | None = None,
+        *,
+        messages: list[dict[str, Any]] | None = None,
     ) -> tuple[str, dict]:
         info = await self.inspect(binding)
-        system = instruction + " Return one JSON object only."
-        if info["locality"] == "cloud":
+        system = instruction + " Return one JSON object only." if schema is not None else instruction
+        if schema is not None and info["locality"] == "cloud":
             system += " Required schema: " + json.dumps(schema, separators=(",", ":"))
+        if messages is not None:
+            turn_messages = [
+                {
+                    "role": "assistant" if m.get("role") in {"assistant", "model"} else "user",
+                    "content": str(m.get("content", "")),
+                }
+                for m in messages
+                if str(m.get("content", "")).strip()
+            ]
+            chat_messages = [{"role": "system", "content": system}, *turn_messages]
+        else:
+            chat_messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
         body: dict[str, Any] = {
             "model": binding.model,
             "stream": False,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            "messages": chat_messages,
             "options": {"num_predict": binding.max_output_tokens, "temperature": 0.2},
         }
         if info["locality"] == "local":
             context = info["context_tokens"]
+            full_text = "\n".join(m["content"] for m in chat_messages)
             # No tokenizer endpoint: use character-based CJK/Latin estimate instead of pessimistic UTF-8 bytes.
-            if estimate_ollama_tokens(system + prompt) + binding.max_output_tokens + 512 > context:
+            if estimate_ollama_tokens(full_text) + binding.max_output_tokens + 512 > context:
                 raise InputBudgetError(
                     "Ollama's conservative context budget is too small. Review the local connection context setting."
                 )
-            body["format"] = schema
+            if schema is not None:
+                body["format"] = schema
             body["options"]["num_ctx"] = context
         thinking = info.get("thinking") or {}
         values = thinking.get("values", [])

@@ -122,6 +122,46 @@ class InterviewEngine:
         self.providers = ProviderService(settings)
         self.adk = LocalAdk(settings, self.providers)
         self.flow = InterviewFlow(settings)
+        self._coach: Any = None
+
+    @property
+    def coach(self):
+        if self._coach is None:
+            from .coach_runtime import CoachRuntime
+
+            self._coach = CoachRuntime(self.settings, self.providers, store=self.store)
+        return self._coach
+
+    async def coach_turn(
+        self,
+        session_id: str,
+        message: str,
+        *,
+        reference: str | None = None,
+        run_id: str | None = None,
+        phase: str = "post_interview",
+        locale: str = "en",
+        ordinal: int | None = None,
+    ) -> dict[str, Any]:
+        """Run one grounded multi-turn Career Coach turn without touching immutable exam scores."""
+        if run_id is not None:
+            run = self.store.get_run(run_id)
+            snapshot = run["snapshot"]
+            active_locale = run.get("locale", locale)
+        elif reference is not None:
+            snapshot = self.wiki.snapshot(reference)
+            active_locale = locale
+        else:
+            raise ValueError("Provide either run_id or reference to start a coaching turn")
+        return await self.coach.turn(
+            session_id,
+            message,
+            snapshot=snapshot,
+            phase=phase,
+            locale=active_locale,
+            run_id=run_id,
+            ordinal=ordinal,
+        )
 
     @serialized("_start_lock")
     async def start(

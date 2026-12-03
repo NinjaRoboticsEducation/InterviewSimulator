@@ -695,63 +695,110 @@ class ProviderService:
             return {"passed": True, "checks": 9, "capability": info["structured_output"]}
 
     async def generate(
-        self, binding: Binding, instruction: str, prompt: str, schema: dict
+        self,
+        binding: Binding,
+        instruction: str,
+        prompt: str,
+        schema: dict | None = None,
+        *,
+        messages: list[dict[str, Any]] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         provider = binding.provider
         if provider == "ollama":
-            text, call_meta = await self.ollama.generate(binding, instruction, prompt, schema)
-            from jsonschema import validate
+            text, call_meta = await self.ollama.generate(
+                binding, instruction, prompt, schema, messages=messages
+            )
+            if schema is not None:
+                from jsonschema import validate
 
-            from ..evaluation import parse_json_object
+                from ..evaluation import parse_json_object
 
-            try:
-                validate(parse_json_object(text), schema)
-            except Exception:  # noqa: BLE001 - never echo upstream model content
-                raise ValueError("Ollama output failed the task schema") from None
+                try:
+                    validate(parse_json_object(text), schema)
+                except Exception:  # noqa: BLE001 - never echo upstream model content
+                    raise ValueError("Ollama output failed the task schema") from None
             return text, call_meta
         key = await asyncio.to_thread(self.credentials.get, provider)
         body: dict[str, Any]
         if provider == "openai":
             path = "/responses"
+            if messages is not None:
+                openai_input: Any = [
+                    {
+                        "role": "assistant" if m.get("role") in {"assistant", "model"} else "user",
+                        "content": str(m.get("content", "")),
+                    }
+                    for m in messages
+                    if str(m.get("content", "")).strip()
+                ]
+            else:
+                openai_input = prompt
             body = {
                 "model": binding.model,
                 "instructions": instruction,
-                "input": prompt,
+                "input": openai_input,
                 "store": False,
                 "max_output_tokens": binding.max_output_tokens,
-                "text": {
+            }
+            if schema is not None:
+                body["text"] = {
                     "format": {
                         "type": "json_schema",
                         "name": "interview_result",
                         "strict": True,
                         "schema": schema,
                     }
-                },
-            }
+                }
             if binding.reasoning:
                 body["reasoning"] = {"effort": binding.reasoning}
         elif provider == "anthropic":
-            schema = _anthropic_schema(schema)
             path = "/messages"
+            anthropic_messages = (
+                [
+                    {
+                        "role": "assistant" if m.get("role") in {"assistant", "model"} else "user",
+                        "content": str(m.get("content", "")),
+                    }
+                    for m in messages
+                    if str(m.get("content", "")).strip()
+                ]
+                if messages is not None
+                else [{"role": "user", "content": prompt}]
+            )
             body = {
                 "model": binding.model,
                 "system": instruction,
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": anthropic_messages,
                 "max_tokens": binding.max_output_tokens,
-                "output_config": {"format": {"type": "json_schema", "schema": schema}},
             }
+            if schema is not None:
+                body["output_config"] = {
+                    "format": {"type": "json_schema", "schema": _anthropic_schema(schema)}
+                }
             if binding.reasoning:
-                body["output_config"]["effort"] = binding.reasoning
+                body.setdefault("output_config", {})["effort"] = binding.reasoning
         elif provider == "google":
             path = "/models/" + quote(binding.model, safe="-._") + ":generateContent"
+            google_contents = (
+                [
+                    {
+                        "role": "model" if m.get("role") in {"assistant", "model"} else "user",
+                        "parts": [{"text": str(m.get("content", ""))}],
+                    }
+                    for m in messages
+                    if str(m.get("content", "")).strip()
+                ]
+                if messages is not None
+                else [{"role": "user", "parts": [{"text": prompt}]}]
+            )
+            gen_config: dict[str, Any] = {"maxOutputTokens": binding.max_output_tokens}
+            if schema is not None:
+                gen_config["responseMimeType"] = "application/json"
+                gen_config["responseJsonSchema"] = schema
             body = {
                 "systemInstruction": {"parts": [{"text": instruction}]},
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "maxOutputTokens": binding.max_output_tokens,
-                    "responseMimeType": "application/json",
-                    "responseJsonSchema": schema,
-                },
+                "contents": google_contents,
+                "generationConfig": gen_config,
             }
             if binding.reasoning:
                 body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": binding.reasoning.upper()}

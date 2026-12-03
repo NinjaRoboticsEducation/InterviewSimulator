@@ -10,10 +10,10 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from google import genai
-from google.adk.agents import BaseAgent
-from google.adk.agents.invocation_context import InvocationContext
+from google.adk import Context, Workflow
 from google.adk.events import Event
 from google.adk.events.event_actions import EventActions
+from google.adk.workflow import START, node
 
 from interview_simulator.coaching import example_count
 from interview_simulator.config import Settings
@@ -241,23 +241,28 @@ async def reply(message: str, session_run_id: str | None = None) -> str:
     return _display(following)
 
 
-class InterviewChatAgent(BaseAgent):
-    async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
-        parts = ctx.user_content.parts if ctx.user_content else []
-        message = "\n".join(part.text for part in parts or [] if part.text)
-        old_run = ctx.session.state.get("interview_run_id")
-        try:
-            text = await reply(message, old_run)
-        except (ValueError, KeyError, RuntimeError, FileNotFoundError) as exc:
-            text = f"Could not continue: {exc}. Type `resume` or `jobs` to inspect the current state."
-        new_run = _binding.get()
-        yield Event(
-            author=self.name,
-            actions=EventActions(state_delta={"interview_run_id": new_run} if new_run != old_run else {}),
-            content=genai.types.Content(role="model", parts=[genai.types.Part(text=text)]),
-        )
+@node
+async def command_router(ctx: Context) -> AsyncGenerator[Event, None]:
+    parts = ctx.user_content.parts if ctx.user_content else []
+    message = "\n".join(part.text for part in parts or [] if part.text)
+    old_run = ctx.state.get("interview_run_id")
+    try:
+        text = await reply(message, old_run)
+    except (ValueError, KeyError, RuntimeError, FileNotFoundError) as exc:
+        safe = safe_failure(exc)
+        text = f"Could not continue: {safe['message']} Type `resume` or `jobs` to inspect the current state."
+    new_run = _binding.get()
+    if new_run != old_run:
+        ctx.state["interview_run_id"] = new_run
+    yield Event(
+        author="interview_practice",
+        actions=EventActions(state_delta={"interview_run_id": new_run} if new_run != old_run else {}),
+        content=genai.types.Content(role="model", parts=[genai.types.Part(text=text)]),
+    )
 
 
-root_agent = InterviewChatAgent(
-    name="interview_practice", description="Local, evidence-grounded interview practice"
+root_agent = Workflow(
+    name="interview_practice",
+    description="Local, evidence-grounded interview practice",
+    edges=[(START, command_router)],
 )
